@@ -200,6 +200,32 @@ export function encodeBiliPartRows(pages: BiliVideoPage[]): string {
   return JSON.stringify(rows);
 }
 
+/**
+ * 分 P 探测的异步意图守卫：任何新的播放动作（全部播放/随机播放/点选分 P/另一行）
+ * 或新一轮搜索结果都调用 next() 推进代号；探测 await 返回后用 isCurrent(token)
+ * 判断是否仍是最新意图，过期探测直接丢弃——避免旧探测在更新的播放/搜索之后
+ * 打开旧视频面板或回退播放覆盖新操作。
+ */
+export class BiliPlayIntentGuard {
+  private seq: number = 0;
+
+  /** 领取新代号并使此前所有代号失效。 */
+  next(): number {
+    this.seq += 1;
+    return this.seq;
+  }
+
+  /** 当前最新代号（不推进）。 */
+  current(): number {
+    return this.seq;
+  }
+
+  /** 代号是否仍是最新：false 表示期间发生过更新的播放/搜索意图。 */
+  isCurrent(token: number): boolean {
+    return token === this.seq;
+  }
+}
+
 /** 解析 encodeBiliPartRows 的结果；损坏/空串返回空数组。 */
 export function decodeBiliPartRows(json: string): BiliPartRow[] {
   const rows: BiliPartRow[] = [];

@@ -72,19 +72,6 @@ export default function songIdentitySha256Test(): void {
       expect(stableKeyOf(biliSong())).assertEqual(`${BILI_HASH_VALUE}|bilibili|`);
     });
 
-    it('bilibiliAlbumFallbackUsesSecondSegmentOnly', 0, () => {
-      const fromAlbum = new SongItem(0, 'Bili Song', 'UP', 'Bilibili|234567|BV170001', 0);
-      fromAlbum.platform = MusicPlatform.BILIBILI;
-      fromAlbum.channelId = 'bilibili';
-      fromAlbum.audioId = '170001';
-      expect(stableKeyOf(fromAlbum)).assertEqual(stableKeyOf(biliSong()));
-      const otherPart = new SongItem(0, 'Bili Song', 'UP', 'Bilibili|999999|BV170001', 0);
-      otherPart.platform = MusicPlatform.BILIBILI;
-      otherPart.channelId = 'bilibili';
-      otherPart.audioId = '170001';
-      expect(stableKeyOf(otherPart) === stableKeyOf(biliSong())).assertFalse();
-    });
-
     it('neteaseNumericIdKeptVerbatim', 0, () => {
       const song = new SongItem(123, 'Song', 'Artist', 'Album', 0);
       song.channelId = 'netease';

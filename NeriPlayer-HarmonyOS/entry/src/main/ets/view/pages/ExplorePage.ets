@@ -6,6 +6,7 @@ import { MusicPlatform } from '../../model/MusicPlatform';
 import { NeteaseApi } from '../../network/NeteaseApi';
 import { BiliApi } from '../../network/BiliApi';
 import {
+  BiliPlayIntentGuard,
   buildBiliPartSongs,
   encodeBiliPartRows,
   selectBiliPartIndex,
@@ -69,6 +70,8 @@ export struct ExplorePage {
   @State partsPagesJson: string = '';
   private partsSongs: SongItem[] = [];
   private sniffingParts: boolean = false;
+  /** 结果集/点击意图代号：新搜索、链接打开、切源清空都会推进，过期分 P 探测直接丢弃。 */
+  private resultsIntent: BiliPlayIntentGuard = new BiliPlayIntentGuard();
   private searchPage: number = 1;
   private searchedKeyword: string = '';
   /** 由 util/WindowMetrics.ets 发布，这里只用来决定空态是否竖向居中。 */
@@ -110,6 +113,8 @@ export struct ExplorePage {
     if (keyword.length === 0) {
       return;
     }
+    // 新一轮搜索提交：此前尚未返回的分 P 探测一律作废（避免旧探测覆盖新结果）。
+    this.resultsIntent.next();
     // 链接优先于关键词（上游 ExploreLinkRecognizer）：粘贴分享链接直接解析
     // 跳转/开播，不再把 URL 当搜索词。识别为「不支持的链接形态」也拦下并
     // toast 说明，避免无意义的搜索结果。
@@ -215,6 +220,8 @@ export struct ExplorePage {
    * - YouTube 频道/播放列表 → 拦下并 toast 说明（不再当关键词搜索出垃圾结果）
    */
   private async openLink(link: ExploreLinkTarget): Promise<void> {
+    // 打开链接（含粘贴直开）也是一次新的结果意图：作废未返回的行点击探测。
+    this.resultsIntent.next();
     try {
       const online = await NetworkStatus.hasNetwork();
       if (!online) {
@@ -359,15 +366,23 @@ export struct ExplorePage {
     if (song === undefined) {
       return;
     }
-    if (this.sniffingParts || !shouldOpenBiliPartsPicker(song)) {
-      if (!this.sniffingParts) {
-        await this.play(index);
-      }
+    if (this.sniffingParts) {
+      return;
+    }
+    // 点击即领取新的结果意图代号：等待 wbi/view 期间若用户提交新搜索（或打开
+    // 链接、切源清空结果），代号推进，本次探测返回后直接丢弃；回退播放也只使用
+    // 探测前捕获的 songs 快照与同一索引，绝不按新结果集的同下标播放另一首歌。
+    const intent = this.resultsIntent.next();
+    if (!shouldOpenBiliPartsPicker(song)) {
+      await this.playSongs(songs, index);
       return;
     }
     this.sniffingParts = true;
     try {
       const info = await BiliApi.getVideoInfo(song.audioId);
+      if (!this.resultsIntent.isCurrent(intent)) {
+        return;
+      }
       if (info.pages.length > 1) {
         const partSongs = buildBiliPartSongs(info, song.effectiveCoverUrl);
         if (partSongs.length > 1) {
@@ -383,7 +398,10 @@ export struct ExplorePage {
     } finally {
       this.sniffingParts = false;
     }
-    await this.play(index);
+    if (!this.resultsIntent.isCurrent(intent)) {
+      return;
+    }
+    await this.playSongs(songs, index);
   }
 
   /** 分 P 选择面板落下：全部分 P 入队并从所选分 P 起播。 */
@@ -392,6 +410,7 @@ export struct ExplorePage {
     if (index < 0 || index >= this.partsSongs.length) {
       return;
     }
+    this.resultsIntent.next();
     const songs = this.partsSongs;
     await PlayerManager.playPlaylist(songs, index);
     Router.push(Router.NOW_PLAYING);
@@ -421,7 +440,11 @@ export struct ExplorePage {
   }
 
   private async play(index: number): Promise<void> {
-    const songs = this.results;
+    await this.playSongs(this.results, index);
+  }
+
+  /** 用指定歌曲列表起播并跳转播放页；列表可传探测前快照，避免异步等待后下标错位。 */
+  private async playSongs(songs: SongItem[], index: number): Promise<void> {
     await PlayerManager.playPlaylist(songs, index);
     Router.push(Router.NOW_PLAYING);
     const song = songs[index];
@@ -477,6 +500,7 @@ export struct ExplorePage {
     .clickEffect({ level: ClickEffectLevel.LIGHT })
     .onClick(() => {
       this.platform = index;
+      this.resultsIntent.next();
       this.results = [];
       this.creators = [];
       this.error = '';
@@ -502,6 +526,7 @@ export struct ExplorePage {
           return;
         }
         this.ytmType = index;
+        this.resultsIntent.next();
         // 上游 setYouTubeMusicSearchType：切类型即清空当前搜索态。
         this.results = [];
         this.creators = [];

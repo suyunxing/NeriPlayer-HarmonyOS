@@ -14,6 +14,7 @@ import { resolvePlaylistPlaybackStartIndex } from '../../player/queue/QueueEngin
 import { Theme } from '../Theme';
 import { AccentScheme } from '../theme/AccentScheme';
 import {
+  BiliPlayIntentGuard,
   buildBiliPartSongs,
   encodeBiliPartRows,
   shouldOpenBiliPartsPicker
@@ -53,6 +54,8 @@ export struct BiliCollectionPage {
   @State partsPagesJson: string = '';
   private partsSongs: SongItem[] = [];
   private sniffingParts: boolean = false;
+  /** 播放意图代号：所有播放入口（全部播放/随机播放/行点击/选分 P）都会推进，旧探测失效。 */
+  private playIntent: BiliPlayIntentGuard = new BiliPlayIntentGuard();
   /** 供 HdsNavDestination.bindToScrollable 绑定的列表控制器。 */
   private scroller: Scroller = new Scroller();
   private songsDs: SongListDataSource = new SongListDataSource();
@@ -200,6 +203,8 @@ export struct BiliCollectionPage {
       shuffle,
       Math.floor(Math.random() * this.songs.length)
     );
+    // 新的播放意图：尚未返回的行点击分 P 探测立即失效（旧探测不弹面板/不覆盖播放）。
+    this.playIntent.next();
     PlayerManager.setShuffle(shuffle);
     PlayerManager.playPlaylist(this.songs, startIndex);
     Router.push(Router.NOW_PLAYING);
@@ -211,16 +216,24 @@ export struct BiliCollectionPage {
     if (song === undefined) {
       return;
     }
-    if (this.sniffingParts || !shouldOpenBiliPartsPicker(song)) {
-      if (!this.sniffingParts) {
-        PlayerManager.playPlaylist(this.songs, index);
-        Router.push(Router.NOW_PLAYING);
-      }
+    if (this.sniffingParts) {
+      return;
+    }
+    // 领取当前播放意图代号：探测等待期间若用户点「全部播放/随机播放」或选分 P，
+    // 代号推进，本次探测返回后直接丢弃，不再开面板或回退播放覆盖新操作。
+    const intent = this.playIntent.next();
+    const songs = this.songs;
+    if (!shouldOpenBiliPartsPicker(song)) {
+      PlayerManager.playPlaylist(songs, index);
+      Router.push(Router.NOW_PLAYING);
       return;
     }
     this.sniffingParts = true;
     try {
       const info = await BiliApi.getVideoInfo(song.audioId);
+      if (!this.playIntent.isCurrent(intent)) {
+        return;
+      }
       if (info.pages.length > 1) {
         const partSongs = buildBiliPartSongs(info, song.effectiveCoverUrl);
         if (partSongs.length > 1) {
@@ -236,8 +249,11 @@ export struct BiliCollectionPage {
     } finally {
       this.sniffingParts = false;
     }
-    if (this.songs[index] !== undefined) {
-      PlayerManager.playPlaylist(this.songs, index);
+    if (!this.playIntent.isCurrent(intent)) {
+      return;
+    }
+    if (songs[index] !== undefined) {
+      PlayerManager.playPlaylist(songs, index);
       Router.push(Router.NOW_PLAYING);
     }
   }
@@ -247,6 +263,7 @@ export struct BiliCollectionPage {
     if (index < 0 || index >= this.partsSongs.length) {
       return;
     }
+    this.playIntent.next();
     PlayerManager.playPlaylist(this.partsSongs, index);
     Router.push(Router.NOW_PLAYING);
   }

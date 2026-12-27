@@ -6,6 +6,7 @@ import { MusicPlatform } from '../../../main/ets/model/MusicPlatform';
 import { BiliVideoInfo, BiliVideoPage } from '../../../main/ets/network/BiliApi';
 import {
   bilibiliCidOf,
+  BiliPlayIntentGuard,
   buildBiliPartSong,
   buildBiliPartSongs,
   decodeBiliPartRows,
@@ -124,6 +125,20 @@ export default function biliPartSupportTest(): void {
       const noId = biliSong('', 'Bilibili');
       noId.audioId = '';
       expect(shouldOpenBiliPartsPicker(noId)).assertFalse();
+    });
+
+    it('playIntentGuardInvalidatesStaleProbe', 0, () => {
+      const guard = new BiliPlayIntentGuard();
+      expect(guard.isCurrent(guard.current())).assertTrue();
+      const first = guard.next();
+      expect(guard.isCurrent(first)).assertTrue();
+      const second = guard.next();
+      // 旧探测领到的代号在更新意图（全部播放/随机播放/新搜索）之后必须失效。
+      expect(guard.isCurrent(first)).assertFalse();
+      expect(guard.isCurrent(second)).assertTrue();
+      expect(guard.current()).assertEqual(second);
+      guard.next();
+      expect(guard.isCurrent(second)).assertFalse();
     });
 
     it('rowsCodecRoundTripAndToleratesBrokenJson', 0, () => {

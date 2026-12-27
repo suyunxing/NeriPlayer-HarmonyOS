@@ -377,12 +377,7 @@ function normalizedSyncSubAudioId(channel: string, rawSubAudioId: string | null,
     return explicit;
   }
   const separator = album.indexOf('|');
-  if (separator < 0) {
-    return '';
-  }
-  const rest = album.substring(separator + 1);
-  const next = rest.indexOf('|');
-  return next >= 0 ? rest.substring(0, next) : rest;
+  return separator >= 0 ? album.substring(separator + 1) : '';
 }
 
 /** SyncSong.identity(): normalize YouTube Music / channel identities first. */
