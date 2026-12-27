@@ -75,6 +75,25 @@ export function isWide(breakpoint: string): boolean {
 }
 
 /**
+ * 顶层导航是否启用侧边栏（宽屏形态）：只有 tablet / 2in1 在 lg 断点才切换。
+ *
+ * 折叠屏手机展开后窗口宽度同样会跨过 840vp，但系统设备类型仍是 phone；
+ * 若只按断点判定，展开后会直接进入侧栏分支——HdsTabs 改 vertical，既没有
+ * 悬浮页签栏与 miniBar 槽位，也没有底部 dock 与迷你播放条，用户看到的就是
+ * 展开后「播放入口和 dock 设置按钮都没有了」(#55)。所以宽屏侧栏只留给真正的
+ * 大屏设备；phone 无论多宽都保留底部 dock + 迷你播放条。设备类型未知
+ * ('default' 等) 时同样不切侧栏：保留底部导航最多是信息密度问题，不会让
+ * 播放入口消失。
+ */
+export function wideLayoutFor(breakpoint: string, deviceType: string): boolean {
+  if (breakpoint !== BP_LG) {
+    return false;
+  }
+  const normalized = deviceType.trim().toLowerCase();
+  return normalized === 'tablet' || normalized === '2in1';
+}
+
+/**
  * 顶部状态栏避让高度（vp）。TYPE_SYSTEM.topRect.height 即状态栏像素高
  * （官方 FAQ「如何获取状态栏和导航栏高度」），按屏幕密度换算成 vp 后供
  * 全屏模态（enableSafeArea:false 的播放页）给头部控件让位。取不到有效的
