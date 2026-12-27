@@ -18,6 +18,7 @@ import neteasePlaylistWritebackTest from './ets/test/NeteasePlaylistWriteback.te
 import neteaseHomeRecommendationsTest from './ets/test/NeteaseHomeRecommendations.test';
 import exploreLinkRecognizerTest from './ets/test/ExploreLinkRecognizer.test';
 import biliUploaderSpaceTest from './ets/test/BiliUploaderSpace.test';
+import biliPartSupportTest from './ets/test/BiliPartSupport.test';
 import ytmCreatorParserTest from './ets/test/YtmCreatorParser.test';
 import searchTextMatcherTest from './ets/test/SearchTextMatcher.test';
 import startupOnboardingPolicyTest from './ets/test/StartupOnboardingPolicy.test';
@@ -232,6 +233,7 @@ export default function testsuite(): void {
   neteaseHomeRecommendationsTest();
   exploreLinkRecognizerTest();
   biliUploaderSpaceTest();
+  biliPartSupportTest();
   ytmCreatorParserTest();
   searchTextMatcherTest();
   startupOnboardingPolicyTest();

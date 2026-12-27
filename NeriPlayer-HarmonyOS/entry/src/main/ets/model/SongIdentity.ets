@@ -93,7 +93,14 @@ function normalizedSubAudioId(channel: string, rawSubAudioId: string, album: str
     return explicit;
   }
   const afterSeparator = album.indexOf('|');
-  return afterSeparator >= 0 ? album.substring(afterSeparator + 1) : '';
+  if (afterSeparator < 0) {
+    return '';
+  }
+  const rest = album.substring(afterSeparator + 1);
+  // Android legacyBiliSubAudioId: only the second segment (cid) of
+  // "Bilibili|cid|bvid"; the trailing bvid belongs to the audio id, not sub.
+  const next = rest.indexOf('|');
+  return next >= 0 ? rest.substring(0, next) : rest;
 }
 
 /** Kotlin String.toLongOrNull(): optional '-', digits only. */

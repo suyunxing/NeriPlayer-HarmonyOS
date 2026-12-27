@@ -13,7 +13,13 @@ import { PlayerManager } from '../../player/PlayerManager';
 import { resolvePlaylistPlaybackStartIndex } from '../../player/queue/QueueEngine';
 import { Theme } from '../Theme';
 import { AccentScheme } from '../theme/AccentScheme';
+import {
+  buildBiliPartSongs,
+  encodeBiliPartRows,
+  shouldOpenBiliPartsPicker
+} from '../../network/BiliPartSupport';
 import { SongRow } from '../components/SongRow';
+import { BiliPartsSheetContent } from '../components/BiliPartsSheet';
 import { SongListDataSource } from '../components/SongListDataSource';
 import { EmptyState, LoadingState } from '../components/Ui';
 import { Router } from '../Router';
@@ -41,6 +47,12 @@ export struct BiliCollectionPage {
   @State loading: boolean = true;
   @State loadingMore: boolean = false;
   @State loadError: string = '';
+  /** B 站多 P 视频的分 P 选择面板（点击单行视频时按需加载）。 */
+  @State partsSheetOpen: boolean = false;
+  @State partsTitle: string = '';
+  @State partsPagesJson: string = '';
+  private partsSongs: SongItem[] = [];
+  private sniffingParts: boolean = false;
   /** 供 HdsNavDestination.bindToScrollable 绑定的列表控制器。 */
   private scroller: Scroller = new Scroller();
   private songsDs: SongListDataSource = new SongListDataSource();
@@ -193,6 +205,62 @@ export struct BiliCollectionPage {
     Router.push(Router.NOW_PLAYING);
   }
 
+  /** 点击视频：B 站整视频先查分 P（>1 弹分 P 面板，队列=该视频全部分 P）；否则原路径。 */
+  private async playSongAt(index: number): Promise<void> {
+    const song = this.songs[index];
+    if (song === undefined) {
+      return;
+    }
+    if (this.sniffingParts || !shouldOpenBiliPartsPicker(song)) {
+      if (!this.sniffingParts) {
+        PlayerManager.playPlaylist(this.songs, index);
+        Router.push(Router.NOW_PLAYING);
+      }
+      return;
+    }
+    this.sniffingParts = true;
+    try {
+      const info = await BiliApi.getVideoInfo(song.audioId);
+      if (info.pages.length > 1) {
+        const partSongs = buildBiliPartSongs(info, song.effectiveCoverUrl);
+        if (partSongs.length > 1) {
+          this.partsTitle = info.title.length > 0 ? info.title : song.displayName;
+          this.partsPagesJson = encodeBiliPartRows(info.pages);
+          this.partsSongs = partSongs;
+          this.partsSheetOpen = true;
+          return;
+        }
+      }
+    } catch (_error) {
+      // wbi/view 失败（风控/弱网）退回原播放路径，不阻断点歌。
+    } finally {
+      this.sniffingParts = false;
+    }
+    if (this.songs[index] !== undefined) {
+      PlayerManager.playPlaylist(this.songs, index);
+      Router.push(Router.NOW_PLAYING);
+    }
+  }
+
+  private playPickedPart(index: number): void {
+    this.partsSheetOpen = false;
+    if (index < 0 || index >= this.partsSongs.length) {
+      return;
+    }
+    PlayerManager.playPlaylist(this.partsSongs, index);
+    Router.push(Router.NOW_PLAYING);
+  }
+
+  @Builder
+  partsSheetBuilder() {
+    BiliPartsSheetContent({
+      title: this.partsTitle,
+      pagesJson: this.partsPagesJson,
+      onPick: (index: number): void => {
+        this.playPickedPart(index);
+      }
+    })
+  }
   private title(): string {
     if (this.headerTitle.length > 0) {
       return this.headerTitle;
@@ -275,8 +343,7 @@ export struct BiliCollectionPage {
                     songJson: song.toJson(),
                     index: index,
                     onPlay: () => {
-                      PlayerManager.playPlaylist(this.songs, index);
-                      Router.push(Router.NOW_PLAYING);
+                      this.playSongAt(index);
                     }
                   })
                 }
@@ -320,6 +387,14 @@ export struct BiliCollectionPage {
       .width('100%')
       .height('100%')
       .backgroundColor(this.schemeBg(Theme.isDark()))
+      .bindSheet($$this.partsSheetOpen, this.partsSheetBuilder(), {
+        detents: [SheetSize.MEDIUM, SheetSize.LARGE],
+        dragBar: true,
+        showClose: false,
+        onDisappear: () => {
+          this.partsSheetOpen = false;
+        }
+      })
     }
     .titleBar(subPageTitleBar(this.title()))
     .bindToScrollable([this.scroller])

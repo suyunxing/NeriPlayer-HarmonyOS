@@ -5,6 +5,12 @@ import { SongItem } from '../../model/SongItem';
 import { MusicPlatform } from '../../model/MusicPlatform';
 import { NeteaseApi } from '../../network/NeteaseApi';
 import { BiliApi } from '../../network/BiliApi';
+import {
+  buildBiliPartSongs,
+  encodeBiliPartRows,
+  selectBiliPartIndex,
+  shouldOpenBiliPartsPicker
+} from '../../network/BiliPartSupport';
 import { YouTubeMusicApi, YtmSearchFilter } from '../../network/YouTubeMusicApi';
 import { YtmCreatorSummary } from '../../network/ytm/YtmCreatorParser';
 import { ExploreLinkTarget, ExploreLinkKind, recognizeExploreLink } from '../../network/ExploreLinkRecognizer';
@@ -22,6 +28,7 @@ import { AccentScheme } from '../theme/AccentScheme';
 import { BAND_LIST_VP, BP_LG, BP_MD } from '../../util/Breakpoint';
 import { SongRow } from '../components/SongRow';
 import { SongListDataSource } from '../components/SongListDataSource';
+import { BiliPartsSheetContent } from '../components/BiliPartsSheet';
 import { EmptyState, LoadingState, FLOAT_TAB_CLEARANCE } from '../components/Ui';
 
 /** 本页在 MainShell 的 Tabs 里的下标，用于过滤刷新信号。 */
@@ -56,6 +63,12 @@ export struct ExplorePage {
   /** 搜索分页（上游 c5a95707）：网易 offset、B 站 page，YTM 单页。 */
   @State hasMore: boolean = false;
   @State loadingMore: boolean = false;
+  /** B 站多 P 视频的分 P 选择面板状态（搜索点击/链接打开共用）。 */
+  @State partsSheetOpen: boolean = false;
+  @State partsTitle: string = '';
+  @State partsPagesJson: string = '';
+  private partsSongs: SongItem[] = [];
+  private sniffingParts: boolean = false;
   private searchPage: number = 1;
   private searchedKeyword: string = '';
   /** 由 util/WindowMetrics.ets 发布，这里只用来决定空态是否竖向居中。 */
@@ -313,18 +326,98 @@ export struct ExplorePage {
       this.searched = true;
       this.error = '';
       if (info.pages.length > 1) {
-        const wanted = link.page > 0 ? link.page : 1;
-        promptAction.openToast({
-          message: wanted > 1
-            ? `该视频共 ${info.pages.length} 个分P，当前播放第 1P（分P定向播放暂未支持）`
-            : `该视频共 ${info.pages.length} 个分P，当前播放第 1P`,
-          duration: 2500
-        });
+        const partSongs = buildBiliPartSongs(info, info.coverUrl);
+        if (partSongs.length > 1) {
+          const wanted = selectBiliPartIndex(info.pages, link.cid, link.page);
+          this.partsTitle = info.title.length > 0 ? info.title : song.displayName;
+          this.partsPagesJson = encodeBiliPartRows(info.pages);
+          this.partsSongs = partSongs;
+          // 链接显式指定 ?p= / ?cid= 且命中：直接播该分 P（队列仍含全部分 P）；
+          // 未指定或未命中则弹出分 P 选择面板，不再静默只播第 1P。
+          if (wanted >= 0 && (link.cid > 0 || link.page > 0)) {
+            await this.playPart(wanted);
+          } else {
+            this.partsSheetOpen = true;
+          }
+          return;
+        }
       }
       await this.play(0);
     } finally {
       this.loading = false;
     }
+  }
+
+  /**
+   * 点击 B 站整视频（搜索结果/链接合集单集）：先查 wbi/view 分 P 列表。
+   * 多 P 弹分 P 选择面板（队列为该视频全部分 P，对齐 Android 分 P 链路）；
+   * 单 P 或查询失败（风控/弱网）退回原有直接播放，不阻断点歌。
+   */
+  private async onResultTap(index: number): Promise<void> {
+    const songs = this.results;
+    const song = songs[index];
+    if (song === undefined) {
+      return;
+    }
+    if (this.sniffingParts || !shouldOpenBiliPartsPicker(song)) {
+      if (!this.sniffingParts) {
+        await this.play(index);
+      }
+      return;
+    }
+    this.sniffingParts = true;
+    try {
+      const info = await BiliApi.getVideoInfo(song.audioId);
+      if (info.pages.length > 1) {
+        const partSongs = buildBiliPartSongs(info, song.effectiveCoverUrl);
+        if (partSongs.length > 1) {
+          this.partsTitle = info.title.length > 0 ? info.title : song.displayName;
+          this.partsPagesJson = encodeBiliPartRows(info.pages);
+          this.partsSongs = partSongs;
+          this.partsSheetOpen = true;
+          return;
+        }
+      }
+    } catch (_error) {
+      // wbi/view 失败时退回原路径：由取流阶段按默认 cid 解析。
+    } finally {
+      this.sniffingParts = false;
+    }
+    await this.play(index);
+  }
+
+  /** 分 P 选择面板落下：全部分 P 入队并从所选分 P 起播。 */
+  private async playPart(index: number): Promise<void> {
+    this.partsSheetOpen = false;
+    if (index < 0 || index >= this.partsSongs.length) {
+      return;
+    }
+    const songs = this.partsSongs;
+    await PlayerManager.playPlaylist(songs, index);
+    Router.push(Router.NOW_PLAYING);
+    const song = songs[index];
+    if (song !== undefined) {
+      await UsageRepository.record({
+        id: song.audioId,
+        name: song.displayName,
+        picUrl: song.effectiveCoverUrl,
+        source: 'song',
+        subtype: 'song',
+        trackCount: 0,
+        updatedAt: Date.now()
+      });
+    }
+  }
+
+  @Builder
+  partsSheetBuilder() {
+    BiliPartsSheetContent({
+      title: this.partsTitle,
+      pagesJson: this.partsPagesJson,
+      onPick: (index: number): void => {
+        this.playPart(index);
+      }
+    })
   }
 
   private async play(index: number): Promise<void> {
@@ -632,7 +725,9 @@ export struct ExplorePage {
               SongRow({
                 songJson: item.toJson(),
                 index: index,
-                onPlay: () => this.play(index)
+                onPlay: () => {
+                  this.onResultTap(index);
+                }
               })
             }
           // key 含 index：新搜索后行内缓存的 index（onPlay 定位）会过期，
@@ -741,5 +836,13 @@ export struct ExplorePage {
     .height('100%')
     .justifyContent(FlexAlign.Center)
     .backgroundColor(this.schemeBg(Theme.isDark()))
+    .bindSheet($$this.partsSheetOpen, this.partsSheetBuilder(), {
+      detents: [SheetSize.MEDIUM, SheetSize.LARGE],
+      dragBar: true,
+      showClose: false,
+      onDisappear: () => {
+        this.partsSheetOpen = false;
+      }
+    })
   }
 }

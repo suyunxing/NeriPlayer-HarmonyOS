@@ -94,7 +94,9 @@ export function rankExploreSongSearchResults(query: string, songs: SongItem[]): 
 }
 
 function songMergeKey(song: SongItem): string {
-  return `${song.platform}_${song.audioId.length > 0 ? song.audioId : song.mediaUri}`;
+  const sub = song.subAudioId.trim();
+  const subSuffix = sub.length > 0 ? `_${sub}` : '';
+  return `${song.platform}_${song.audioId.length > 0 ? song.audioId : song.mediaUri}${subSuffix}`;
 }
 
 /** 上游 mergeExploreSearchResults 的歌曲形态：按 platform+audioId 去重保序合并。 */
