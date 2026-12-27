@@ -69,7 +69,8 @@ export struct ExplorePage {
   @State partsTitle: string = '';
   @State partsPagesJson: string = '';
   private partsSongs: SongItem[] = [];
-  private sniffingParts: boolean = false;
+  /** 在途分 P 探测的意图代号（0=无）；与 resultsIntent 绑定，旧探测作废后锁自动失效。 */
+  private sniffingToken: number = 0;
   /** 结果集/点击意图代号：新搜索、链接打开、切源清空都会推进，过期分 P 探测直接丢弃。 */
   private resultsIntent: BiliPlayIntentGuard = new BiliPlayIntentGuard();
   private searchPage: number = 1;
@@ -77,11 +78,16 @@ export struct ExplorePage {
   /** 由 util/WindowMetrics.ets 发布，这里只用来决定空态是否竖向居中。 */
   @StorageProp('ui.breakpoint') breakpoint: string = 'sm';
   /** 常驻 Tab 页的显式刷新钩子，详见 HomePage 同名成员。 */
-  @StorageProp('np.default_start_tab') activeTab: number = 0;
+  @StorageProp('np.default_start_tab') @Watch('onActiveTabChanged') activeTab: number = 0;
   @StorageProp('ui.refreshTick') @Watch('onRefreshTick') refreshTick: number = 0;
 
   async aboutToAppear(): Promise<void> {
     await this.reload();
+  }
+
+  aboutToDisappear(): void {
+    // 页面销毁时作废未返回的分 P 探测，避免在已销毁组件上回退播放/开面板。
+    this.resultsIntent.next();
   }
 
   /**
@@ -102,6 +108,18 @@ export struct ExplorePage {
     if (this.activeTab === TAB_INDEX) {
       this.reload();
     }
+  }
+
+  /** 离开探索页签：作废尚未返回的分 P 探测，防止旧探测覆盖其他页签里的新播放。 */
+  private onActiveTabChanged(): void {
+    if (this.activeTab !== TAB_INDEX) {
+      this.resultsIntent.next();
+    }
+  }
+
+  /** 是否已有仍有效（未被新搜索/切源/切页签/新播放作废）的分 P 探测在途。 */
+  private probingParts(): boolean {
+    return this.sniffingToken !== 0 && this.resultsIntent.isCurrent(this.sniffingToken);
   }
 
   private wideLayout(): boolean {
@@ -242,10 +260,12 @@ export struct ExplorePage {
         return;
       }
       if (link.kind === ExploreLinkKind.NETEASE_PLAYLIST) {
+        this.resultsIntent.next();
         Router.push(Router.NETEASE_PLAYLIST, `${link.id}`);
         return;
       }
       if (link.kind === ExploreLinkKind.NETEASE_ARTIST) {
+        this.resultsIntent.next();
         Router.push(Router.ARTIST, JSON.stringify({ artist: '', artistId: link.id }));
         return;
       }
@@ -257,15 +277,18 @@ export struct ExplorePage {
         || link.kind === ExploreLinkKind.BILI_FAV_FOLDER_BY_OWNER) {
         const mediaId = link.kind === ExploreLinkKind.BILI_FAV_FOLDER
           ? link.id : link.folderId;
+        this.resultsIntent.next();
         Router.push(Router.BILI_FAV, `${mediaId}`);
         return;
       }
       if (link.kind === ExploreLinkKind.BILI_ARTIST) {
+        this.resultsIntent.next();
         Router.push(Router.BILI_UPLOADER, JSON.stringify({ mid: link.id }));
         return;
       }
       if (link.kind === ExploreLinkKind.BILI_COLLECTION
         || link.kind === ExploreLinkKind.BILI_SERIES) {
+        this.resultsIntent.next();
         Router.push(Router.BILI_COLLECTION, JSON.stringify({
           kind: link.kind === ExploreLinkKind.BILI_SERIES ? 'series' : 'collection',
           id: link.seasonId,
@@ -309,6 +332,8 @@ export struct ExplorePage {
     this.loading = true;
     try {
       const info = await BiliApi.getVideoInfo(link.bvid, link.avid);
+      // 链接详情已返回：推进代号作废等待期间从旧结果行发起的探测，链接结果优先落地。
+      this.resultsIntent.next();
       // 合集分享：ugc_season 单集全部落到结果区（每集是一个独立 BV，可播）。
       if (link.isCollectionShare && info.seasonEpisodes.length > 0) {
         const episodes: SongItem[] = [];
@@ -366,7 +391,7 @@ export struct ExplorePage {
     if (song === undefined) {
       return;
     }
-    if (this.sniffingParts) {
+    if (this.probingParts()) {
       return;
     }
     // 点击即领取新的结果意图代号：等待 wbi/view 期间若用户提交新搜索（或打开
@@ -377,7 +402,7 @@ export struct ExplorePage {
       await this.playSongs(songs, index);
       return;
     }
-    this.sniffingParts = true;
+    this.sniffingToken = intent;
     try {
       const info = await BiliApi.getVideoInfo(song.audioId);
       if (!this.resultsIntent.isCurrent(intent)) {
@@ -396,7 +421,10 @@ export struct ExplorePage {
     } catch (_error) {
       // wbi/view 失败时退回原路径：由取流阶段按默认 cid 解析。
     } finally {
-      this.sniffingParts = false;
+      // 只有仍持有当前探测锁时才释放：旧探测的 finally 不能清掉新探测的锁。
+      if (this.sniffingToken === intent) {
+        this.sniffingToken = 0;
+      }
     }
     if (!this.resultsIntent.isCurrent(intent)) {
       return;
@@ -445,6 +473,9 @@ export struct ExplorePage {
 
   /** 用指定歌曲列表起播并跳转播放页；列表可传探测前快照，避免异步等待后下标错位。 */
   private async playSongs(songs: SongItem[], index: number): Promise<void> {
+    // 统一直接播放入口：推进意图代号，作废尚未返回的分 P 探测（链接/其他入口已
+    // 开始播放后，旧行点击探测不得再回退播放覆盖当前播放）。
+    this.resultsIntent.next();
     await PlayerManager.playPlaylist(songs, index);
     Router.push(Router.NOW_PLAYING);
     const song = songs[index];

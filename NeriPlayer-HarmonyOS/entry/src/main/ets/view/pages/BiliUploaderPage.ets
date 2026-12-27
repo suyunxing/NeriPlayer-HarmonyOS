@@ -62,7 +62,8 @@ export struct BiliUploaderPage {
   @State partsTitle: string = '';
   @State partsPagesJson: string = '';
   private partsSongs: SongItem[] = [];
-  private sniffingParts: boolean = false;
+  /** 在途分 P 探测的意图代号（0=无）；与 playIntent 绑定，旧探测作废后锁自动失效。 */
+  private sniffingToken: number = 0;
   /** 播放意图代号：所有播放入口（全部播放/随机播放/行点击/选分 P）都会推进，旧探测失效。 */
   private playIntent: BiliPlayIntentGuard = new BiliPlayIntentGuard();
   /** 供 HdsNavDestination.bindToScrollable 绑定的投稿列表控制器。 */
@@ -231,12 +232,17 @@ export struct BiliUploaderPage {
   }
 
   /** 点击视频：B 站整视频先查分 P（>1 弹分 P 面板，队列=该视频全部分 P）；否则原路径。 */
+  /** 是否已有仍有效（未被新播放意图作废）的分 P 探测在途。 */
+  private probingParts(): boolean {
+    return this.sniffingToken !== 0 && this.playIntent.isCurrent(this.sniffingToken);
+  }
+
   private async playSongAt(index: number): Promise<void> {
     const song = this.songs[index];
     if (song === undefined) {
       return;
     }
-    if (this.sniffingParts) {
+    if (this.probingParts()) {
       return;
     }
     // 领取当前播放意图代号：探测等待期间若用户点「全部播放/随机播放」或选分 P，
@@ -248,7 +254,7 @@ export struct BiliUploaderPage {
       Router.push(Router.NOW_PLAYING);
       return;
     }
-    this.sniffingParts = true;
+    this.sniffingToken = intent;
     try {
       const info = await BiliApi.getVideoInfo(song.audioId);
       if (!this.playIntent.isCurrent(intent)) {
@@ -267,7 +273,10 @@ export struct BiliUploaderPage {
     } catch (_error) {
       // wbi/view 失败（风控/弱网）退回原播放路径，不阻断点歌。
     } finally {
-      this.sniffingParts = false;
+      // 只有仍持有当前探测锁时才释放：旧探测的 finally 不能清掉新探测的锁。
+      if (this.sniffingToken === intent) {
+        this.sniffingToken = 0;
+      }
     }
     if (!this.playIntent.isCurrent(intent)) {
       return;
@@ -586,6 +595,8 @@ export struct BiliUploaderPage {
     .backgroundColor(Color.Transparent)
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .onWillDisappear(() => {
+      // 离开页面即作废未返回的分 P 探测：旧请求返回后不得再弹面板或覆盖当前播放。
+      this.playIntent.next();
       Router.notifyReturned();
     })
   }
