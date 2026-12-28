@@ -76,7 +76,7 @@ export function attachPlaylistSource(playlist: Playlist, incoming: PlaylistSyncS
   copy.bindingRevision = 0;
   copy.ownershipKnown = true;
   playlist.syncSources.push(copy);
-  playlist.getSyncSources();
+  playlist.normalizeSyncSources();
   return true;
 }
 
@@ -100,7 +100,7 @@ export function detachPlaylistSource(playlist: Playlist, sourceKey: string = '')
   playlist.syncSources = sources.filter((source: PlaylistSyncSource): boolean => detached.indexOf(source) < 0);
   // Clear alias first so removing the last binding cannot resurrect it.
   playlist.syncSource = null;
-  playlist.getSyncSources();
+  playlist.normalizeSyncSources();
   return true;
 }
 

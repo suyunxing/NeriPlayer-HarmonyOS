@@ -190,6 +190,29 @@ export default function multiSourcePlaylistTest(): void {
       expect(restored.songKeys[0]).assertEqual(stableKeyOf(song(2)));
     });
 
+    it('readingSyncSourcesNeverMutatesObservedPlaylistFields', 0, () => {
+      const playlist = new Playlist('local_render', 'Render');
+      const first = source('1');
+      const duplicate = source('1');
+      const second = source('2');
+      playlist.syncSources = [first, duplicate, second];
+      const normalized = playlist.getSyncSources();
+      expect(normalized.length).assertEqual(2);
+      expect(sourceKeyOf(normalized[1])).assertEqual('bilibili:2');
+      // Pure read: no assignment / push on the live (UI-observed) playlist.
+      expect(playlist.syncSources.length).assertEqual(3);
+      expect(playlist.syncSource === null).assertTrue();
+      // Serializing must not normalize the live instance either.
+      const legacy = new Playlist('local_legacy', 'Legacy');
+      legacy.syncSource = source('9');
+      const json = legacy.toJson();
+      expect(legacy.syncSources.length).assertEqual(0);
+      expect(legacy.syncSource === null).assertFalse();
+      const parsed = Playlist.fromJson(json);
+      expect(parsed.getSyncSources().length).assertEqual(1);
+      expect(parsed.syncSource === null).assertFalse();
+    });
+
     it('plainLegacyListRoundtripRemainsManualAndUnbound', 0, () => {
       const playlist = Playlist.fromJson('{"id":"plain","name":"old","songKeys":[],"songs":[]}');
       ensurePlaylistOwnership(playlist);

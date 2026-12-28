@@ -64,27 +64,60 @@ export class Playlist {
     return this.coverUrl;
   }
 
+  /**
+   * Pure normalized view of source bindings: legacy single-source alias is
+   * included and duplicate source keys are dropped (first occurrence wins).
+   * MUST NOT mutate this playlist: it is called from @Watch/build on the
+   * @State-observed playlist, and writing observed fields there retriggers the
+   * watcher recursively until the JS stack overflows (2026-12-28 device report:
+   * playlist pages fell into "没有匹配的歌曲" on every open).
+   */
   getSyncSources(): PlaylistSyncSource[] {
-    if (this.syncSources.length === 0 && this.syncSource !== null) {
-      this.syncSources.push(this.syncSource);
-    }
     const seen = new Set<string>();
-    this.syncSources = this.syncSources.filter((source: PlaylistSyncSource): boolean => {
+    const out: PlaylistSyncSource[] = [];
+    const add = (source: PlaylistSyncSource): void => {
       const key = sourceKeyOf(source);
       if (seen.has(key)) {
-        return false;
+        return;
       }
       seen.add(key);
-      return true;
-    });
-    this.syncSource = this.syncSources.length > 0 ? this.syncSources[0] : null;
-    return this.syncSources;
+      out.push(source);
+    };
+    if (this.syncSources.length > 0) {
+      for (const source of this.syncSources) {
+        add(source);
+      }
+    } else if (this.syncSource !== null) {
+      add(this.syncSource);
+    }
+    return out;
+  }
+
+  /** Materializes the normalized bindings on this instance (non-render paths only). */
+  normalizeSyncSources(): PlaylistSyncSource[] {
+    const sources = this.getSyncSources();
+    this.syncSources = sources;
+    this.syncSource = sources.length > 0 ? sources[0] : null;
+    return sources;
   }
 
   toJson(): string {
-    this.getSyncSources();
+    const sources = this.getSyncSources();
+    // Serialize a pure snapshot: normalizing the live instance here would
+    // mutate the @State-observed playlist during build.
+    const snapshot = new Playlist(this.id, this.name, this.source);
+    snapshot.coverUrl = this.coverUrl;
+    snapshot.description = this.description;
+    snapshot.songKeys = this.songKeys;
+    snapshot.songs = this.songs;
+    snapshot.createdAt = this.createdAt;
+    snapshot.updatedAt = this.updatedAt;
+    snapshot.syncSources = sources;
+    snapshot.syncSource = sources.length > 0 ? sources[0] : null;
+    snapshot.manualSongKeys = this.manualSongKeys;
+    snapshot.manualOwnershipKnown = this.manualOwnershipKnown;
     // Omit the nullable legacy alias on plain lists; both absent and null parse identically.
-    return JSON.stringify(this, (key: string, value: Object | null): Object | null | undefined => {
+    return JSON.stringify(snapshot, (key: string, value: Object | null): Object | null | undefined => {
       return key === 'syncSource' && value === null ? undefined : value;
     });
   }
@@ -127,7 +160,7 @@ export class Playlist {
       playlist.manualSongKeys = manualKeys.map((key: Object): string => String(key));
     }
     playlist.manualOwnershipKnown = Boolean(raw['manualOwnershipKnown'] ?? false);
-    playlist.getSyncSources();
+    playlist.normalizeSyncSources();
     return playlist;
   }
 }
