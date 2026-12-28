@@ -373,9 +373,16 @@ export function biliFavResponseStructureError(json: string): string {
   const hasMore = hasMoreRaw as boolean;
   const mediasRaw = data['medias'];
   if (mediasRaw === undefined || mediasRaw === null) {
-    // 仅合法空收藏夹允许省略/为 null 的 medias（无后续页且计数为 0）；
-    // 仍有后续页或声明有内容却缺列表属于畸形响应，不能当成功空页。
-    if (hasMore || favMediaCountOf(data) > 0) {
+    // 仅合法空收藏夹允许省略/为 null 的 medias：无后续页，且有效计数字段
+    // 明确为 0。缺失/非法/负数计数无法证明收藏夹为空，必须拒绝。
+    if (hasMore) {
+      return 'B 站收藏夹接口响应缺少媒体列表 medias';
+    }
+    const totalCount = favMediaCountOf(data);
+    if (totalCount === null) {
+      return 'B 站收藏夹接口响应缺少有效计数，无法确认空收藏夹';
+    }
+    if (totalCount > 0) {
       return 'B 站收藏夹接口响应缺少媒体列表 medias';
     }
     return '';
@@ -386,15 +393,34 @@ export function biliFavResponseStructureError(json: string): string {
   return '';
 }
 
-/** media_count（info 内）或 count 的数值，取不到按 0 处理。 */
-function favMediaCountOf(data: Record<string, Object>): number {
+/** 有效非负计数（数字或数字字符串）；缺失/非法/负数返回 null，不伪装成 0。 */
+function validFavCount(raw: Object | undefined): number | null {
+  if (raw === undefined || raw === null) {
+    return null;
+  }
+  if (typeof raw === 'number') {
+    const value = raw as number;
+    return Number.isFinite(value) && value >= 0 ? value : null;
+  }
+  if (typeof raw === 'string') {
+    const text = (raw as string).trim();
+    if (text.length === 0) {
+      return null;
+    }
+    const value = Number(text);
+    return Number.isFinite(value) && value >= 0 ? value : null;
+  }
+  return null;
+}
+
+/** media_count（info 内）优先，其次 count；取不到有效计数返回 null。 */
+function favMediaCountOf(data: Record<string, Object>): number | null {
   const infoRaw = data['info'];
   if (infoRaw !== undefined && infoRaw !== null && typeof infoRaw === 'object' && !Array.isArray(infoRaw)) {
-    const count = Number((infoRaw as Record<string, Object>)['media_count']);
-    if (Number.isFinite(count) && count > 0) {
-      return count;
+    const fromInfo = validFavCount((infoRaw as Record<string, Object>)['media_count']);
+    if (fromInfo !== null) {
+      return fromInfo;
     }
   }
-  const count = Number(data['count']);
-  return Number.isFinite(count) && count > 0 ? count : 0;
+  return validFavCount(data['count']);
 }

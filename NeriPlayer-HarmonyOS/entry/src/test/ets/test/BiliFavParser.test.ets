@@ -216,7 +216,15 @@ export default function biliFavParserTest(): void {
       expect(biliFavResponseStructureError('{"code":0,"data":{"has_more":true}}').length > 0).assertTrue();
       expect(biliFavResponseStructureError('{"code":0,"data":{"info":{"media_count":5},"has_more":false,"medias":null}}').length > 0).assertTrue();
       expect(biliFavResponseStructureError('{"code":0,"data":{"count":5,"has_more":false}}').length > 0).assertTrue();
-      expect(biliFavResponseStructureError('{"code":0,"data":{"has_more":false}}').length > 0).assertFalse();
+      // Missing/invalid/negative counts cannot prove an empty folder.
+      expect(biliFavResponseStructureError('{"code":0,"data":{"has_more":false}}').length > 0).assertTrue();
+      expect(biliFavResponseStructureError('{"code":0,"data":{"has_more":false,"info":{"media_count":"bad"}}}').length > 0).assertTrue();
+      expect(biliFavResponseStructureError('{"code":0,"data":{"has_more":false,"count":-1}}').length > 0).assertTrue();
+      expect(biliFavResponseStructureError('{"code":0,"data":{"has_more":false,"info":{"media_count":null}}}').length > 0).assertTrue();
+      // Explicit zero counts remain accepted (numeric or numeric string, info or count fallback).
+      expect(biliFavResponseStructureError('{"code":0,"data":{"has_more":false,"count":0}}')).assertEqual('');
+      expect(biliFavResponseStructureError('{"code":0,"data":{"has_more":false,"info":{"media_count":"0"}}}')).assertEqual('');
+      expect(biliFavResponseStructureError('{"code":0,"data":{"has_more":false,"info":{"media_count":null},"count":0}}')).assertEqual('');
     });
 
     it('validEmptyFolderWithoutMediasParsesAsEmptyLastPage', 0, () => {
