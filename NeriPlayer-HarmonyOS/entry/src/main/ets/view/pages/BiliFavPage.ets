@@ -260,7 +260,15 @@ export struct BiliFavPage {
     }
     this.importing = true;
     try {
-      const mediaItems = await BiliApi.getAllFavFolderItems(this.mediaId());
+      const collection = await BiliApi.getAllFavFolderItemsResult(this.mediaId());
+      if (!collection.isComplete()) {
+        // 412 中止或分页失败时绝不静默导入不完整快照。
+        if (collection.riskControl) {
+          throw new Error('B 站风控限制（HTTP 412），请稍后再试或切换网络');
+        }
+        throw new Error(`收藏夹有 ${collection.missingPages} 页未拉取成功，请稍后重试`);
+      }
+      const mediaItems = collection.items;
       const songs: SongItem[] = mediaItems.map((media: BiliFavMedia): SongItem => biliFavMediaToSongItem(media));
       const source = new PlaylistSyncSource(MusicPlatform.BILIBILI, String(this.mediaId()),
         this.info?.title ?? this.importName, SOURCE_SYNC_MODE_APPEND);
