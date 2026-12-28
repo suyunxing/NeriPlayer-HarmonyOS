@@ -365,5 +365,36 @@ export function biliFavResponseStructureError(json: string): string {
   if (dataRaw === undefined || dataRaw === null || typeof dataRaw !== 'object' || Array.isArray(dataRaw)) {
     return 'B 站收藏夹接口响应缺少有效的 data 对象';
   }
+  const data = dataRaw as Record<string, Object>;
+  const hasMoreRaw = data['has_more'];
+  if (typeof hasMoreRaw !== 'boolean') {
+    return 'B 站收藏夹接口响应缺少布尔 has_more 字段';
+  }
+  const hasMore = hasMoreRaw as boolean;
+  const mediasRaw = data['medias'];
+  if (mediasRaw === undefined || mediasRaw === null) {
+    // 仅合法空收藏夹允许省略/为 null 的 medias（无后续页且计数为 0）；
+    // 仍有后续页或声明有内容却缺列表属于畸形响应，不能当成功空页。
+    if (hasMore || favMediaCountOf(data) > 0) {
+      return 'B 站收藏夹接口响应缺少媒体列表 medias';
+    }
+    return '';
+  }
+  if (!Array.isArray(mediasRaw)) {
+    return 'B 站收藏夹接口响应的 medias 不是数组';
+  }
   return '';
+}
+
+/** media_count（info 内）或 count 的数值，取不到按 0 处理。 */
+function favMediaCountOf(data: Record<string, Object>): number {
+  const infoRaw = data['info'];
+  if (infoRaw !== undefined && infoRaw !== null && typeof infoRaw === 'object' && !Array.isArray(infoRaw)) {
+    const count = Number((infoRaw as Record<string, Object>)['media_count']);
+    if (Number.isFinite(count) && count > 0) {
+      return count;
+    }
+  }
+  const count = Number(data['count']);
+  return Number.isFinite(count) && count > 0 ? count : 0;
 }

@@ -190,7 +190,9 @@ export default function biliFavParserTest(): void {
 
     it('structureErrorRejectsBrokenHttp200Envelopes', 0, () => {
       expect(biliFavResponseStructureError(RESOURCE_PAGE_JSON)).assertEqual('');
-      expect(biliFavResponseStructureError('{"code":0,"data":{"medias":[]}}')).assertEqual('');
+      expect(biliFavResponseStructureError(RESOURCE_LAST_PAGE_JSON)).assertEqual('');
+      expect(biliFavResponseStructureError('{"code":0,"data":{"has_more":false,"medias":[]}}')).assertEqual('');
+      expect(biliFavResponseStructureError('{"code":0,"data":{"info":{"media_count":20},"has_more":true,"medias":[{"id":1,"type":2,"bvid":"BV1","title":"t"}]}}')).assertEqual('');
       // Non-zero business codes are reported by biliFavBusinessError, not here.
       expect(biliFavResponseStructureError(NOT_LOGGED_IN_JSON)).assertEqual('');
       expect(biliFavResponseStructureError('<html>Access denied</html>').length > 0).assertTrue();
@@ -200,6 +202,33 @@ export default function biliFavParserTest(): void {
       expect(biliFavResponseStructureError('{"data":{}}').length > 0).assertTrue();
       expect(biliFavResponseStructureError('[]').length > 0).assertTrue();
       expect(biliFavResponseStructureError('null').length > 0).assertTrue();
+    });
+
+    it('structureErrorRejectsMalformedInnerFields', 0, () => {
+      // {} passed the old envelope check and parsed into a successful empty page.
+      expect(biliFavResponseStructureError('{"code":0,"data":{}}').length > 0).assertTrue();
+      expect(biliFavResponseStructureError('{"code":0,"data":{"medias":[]}}').length > 0).assertTrue();
+      expect(biliFavResponseStructureError('{"code":0,"data":{"has_more":"false","medias":[]}}').length > 0).assertTrue();
+      expect(biliFavResponseStructureError('{"code":0,"data":{"has_more":0,"medias":[]}}').length > 0).assertTrue();
+      expect(biliFavResponseStructureError('{"code":0,"data":{"has_more":false,"medias":"bad"}}').length > 0).assertTrue();
+      expect(biliFavResponseStructureError('{"code":0,"data":{"has_more":false,"medias":{}}}').length > 0).assertTrue();
+      // Missing/null medias is only legal for a genuinely empty last page.
+      expect(biliFavResponseStructureError('{"code":0,"data":{"has_more":true}}').length > 0).assertTrue();
+      expect(biliFavResponseStructureError('{"code":0,"data":{"info":{"media_count":5},"has_more":false,"medias":null}}').length > 0).assertTrue();
+      expect(biliFavResponseStructureError('{"code":0,"data":{"count":5,"has_more":false}}').length > 0).assertTrue();
+      expect(biliFavResponseStructureError('{"code":0,"data":{"has_more":false}}').length > 0).assertFalse();
+    });
+
+    it('validEmptyFolderWithoutMediasParsesAsEmptyLastPage', 0, () => {
+      const json = '{"code":0,"data":{"info":{"id":1234567,"media_count":0},"has_more":false}}';
+      expect(biliFavResponseStructureError(json)).assertEqual('');
+      const page = parseBiliFavResourcePage(json);
+      expect(page.items.length).assertEqual(0);
+      expect(page.hasMore).assertFalse();
+      expect(page.totalCount).assertEqual(0);
+      const nullMedias = '{"code":0,"data":{"info":{"id":1234567,"media_count":0},"has_more":false,"medias":null}}';
+      expect(biliFavResponseStructureError(nullMedias)).assertEqual('');
+      expect(parseBiliFavResourcePage(nullMedias).items.length).assertEqual(0);
     });
 
     it('collectFavPagesOrdersDedupesAndNeverRefetchesFirstPage', 0, async () => {
