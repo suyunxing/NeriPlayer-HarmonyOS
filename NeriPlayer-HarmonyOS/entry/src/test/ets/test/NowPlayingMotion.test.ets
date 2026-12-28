@@ -51,6 +51,20 @@ export default function nowPlayingMotionTest(): void {
       expect(NowPlayingMotion.panelRadius(1)).assertEqual(0);
     });
 
+    it('coverSideIsBoundedByWidthOnPortraitAndByHeightOnUnfolded', 0, () => {
+      // 折叠态手机（345vp 宽）：宽度受限，保持原 78% 方图尺寸。
+      expect(NowPlayingMotion.coverSide(345, 460)).assertEqual(269);
+      // 折叠屏展开（707vp 宽、封面区仅约 400vp 高）：高度受限，方图不溢出。
+      expect(NowPlayingMotion.coverSide(707, 400)).assertEqual(400);
+      // 宽高都很大时仍取两者较小值；取整向下不超过区域。
+      expect(NowPlayingMotion.coverSide(1000, 620)).assertEqual(620);
+      // 尺寸缺失/非法时返回 0，调用方退回百分比宽度。
+      expect(NowPlayingMotion.coverSide(0, 400)).assertEqual(0);
+      expect(NowPlayingMotion.coverSide(345, 0)).assertEqual(0);
+      expect(NowPlayingMotion.coverSide(-1, 400)).assertEqual(0);
+      expect(NowPlayingMotion.coverSide(Number.NaN, 400)).assertEqual(0);
+    });
+
     it('settleBudgetCoversRowStagger', 0, () => {
       // 结算预算必须 ≥ 收起方向最大行时延（5×10ms）+ 行时长（100ms），
       // 否则收起会截断最后一行。

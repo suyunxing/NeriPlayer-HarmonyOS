@@ -60,4 +60,19 @@ export class NowPlayingMotion {
   static panelRadius(amount: number): number {
     return 20 * (1 - NowPlayingMotion.clamp(amount));
   }
+
+  /**
+   * 封面显示边长（vp）：宽度按所在区域 78% 取方图，但不得超过区域可用高度。
+   * 折叠屏展开后窗口变宽、纵向高度不变，只按宽度算（固定 78% 宽 + 1:1）会让
+   * 封面撑出封面区并压住标题/控制行；按高度收口后，folded 手机形态保持原尺寸
+   * （宽受限），展开宽屏由高度决定（不溢出）。尺寸非法时返回 0，由调用方退回
+   * 百分比宽度。
+   */
+  static coverSide(areaWidth: number, areaHeight: number): number {
+    if (!Number.isFinite(areaWidth) || !Number.isFinite(areaHeight)
+      || areaWidth <= 0 || areaHeight <= 0) {
+      return 0;
+    }
+    return Math.floor(Math.min(areaWidth * 0.78, areaHeight));
+  }
 }

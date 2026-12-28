@@ -111,6 +111,9 @@ export struct NowPlayingPage {
   // 传输行可用宽度（onAreaChange 采集），窄窗（分屏/折叠态）下按
   // resolveMainControlsLayout 比例压缩主控组防溢出。
   @State controlRowWidth: number = 0;
+  // 封面边长（vp，由封面区 onAreaChange 实测区域算得）：同时受宽 78% 与
+  // 可用高度约束，折叠屏展开后不溢出压住标题与控件；0 表示尚未测量。
+  @State coverSideVp: number = 0;
   /** 底部控件行的上抬量，由 util/WindowMetrics.ets 按真实避让区发布。 */
   @StorageProp('ui.bottomLiftVp') bottomLift: number = Theme.bottomBarLift();
   /**
@@ -802,7 +805,7 @@ export struct NowPlayingPage {
             Stack() {
               if (this.song().effectiveCoverUrl.length > 0) {
                 Image(this.song().effectiveCoverUrl)
-                  .width('78%')
+                  .width(this.coverSideVp > 0 ? this.coverSideVp : '78%')
                   .aspectRatio(1)
                   // 圆形封面（np.circular_cover）：大圆角 + 播放时匀速旋转。
                   .borderRadius(this.circularCover ? 999 : 22)
@@ -812,7 +815,7 @@ export struct NowPlayingPage {
                   .shadow({ radius: 24, color: '#66000000', offsetY: 8 })
               } else {
                 Image($r('app.media.ic_music_note_24'))
-                  .width('78%')
+                  .width(this.coverSideVp > 0 ? this.coverSideVp : '78%')
                   .aspectRatio(1)
                   .objectFit(ImageFit.Contain)
                   .padding({ left: 32, right: 32, top: 32, bottom: 32 })
@@ -823,6 +826,12 @@ export struct NowPlayingPage {
             }
             .width('100%')
             .layoutWeight(1)
+            .onAreaChange((_oldArea: Area, newArea: Area) => {
+              const side = NowPlayingMotion.coverSide(Number(newArea.width), Number(newArea.height));
+              if (side > 0 && side !== this.coverSideVp) {
+                this.coverSideVp = side;
+              }
+            })
 
             Column({ space: 8 }) {
               Row({ space: 8 }) {
