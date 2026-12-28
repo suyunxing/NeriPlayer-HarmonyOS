@@ -207,6 +207,101 @@ export function biliFavMediaDedupKey(media: BiliFavMedia): string {
   return `${media.type}:${media.id}:${media.bvid}`;
 }
 
+/**
+ * 收藏夹全量拉取结果（上游 BiliPagedItems）：missingPages>0 表示 items 只是部分
+ * 内容（非风控分页失败或被 412 中止后的剩余分页）。会覆盖持久化镜像歌单的调用方
+ * 必须拒绝不完整结果，不能拿部分快照做对账删除。
+ */
+export class BiliFavCollectionResult {
+  items: BiliFavMedia[] = [];
+  missingPages: number = 0;
+  riskControl: boolean = false;
+
+  isComplete(): boolean {
+    return this.missingPages === 0;
+  }
+}
+
+/** 可注入的分页请求/等待边界，便于用 fake 做确定性单测。 */
+export interface BiliFavPageSource {
+  fetchPage: (page: number) => Promise<BiliFavPage>;
+  wait: (ms: number) => Promise<void>;
+  onPageError?: (page: number, error: Error) => void;
+}
+
+/**
+ * 收藏夹全量分页的纯编排（对齐 Android getAllFavFolderItemsResult +
+ * fetchPagesInChunks + isRiskControl）：
+ * - 第 1 页由调用方传入（不重复请求），第 2..totalPages 页按 maxParallel 分批，
+ *   批次间用 source.wait(gapMs) 间隔；
+ * - 普通分页失败计入 missingPages 并继续后续批次；命中 HTTP 412 风控则不再请求
+ *   剩余批次，剩余页一并计入 missingPages，且 chunkRisk 始终记录到 riskControl
+ *   （即使同批已有末页 has_more=false 让 stop 成立）；
+ * - 结果按页序合并并按 type:id:bvid 去重。
+ */
+export async function collectBiliFavFolderPages(firstPage: BiliFavPage, pageSize: number,
+  maxParallel: number, gapMs: number, source: BiliFavPageSource): Promise<BiliFavCollectionResult> {
+  const result = new BiliFavCollectionResult();
+  const items: BiliFavMedia[] = [];
+  const seen = new Set<string>();
+  appendBiliFavItems(items, seen, firstPage.items);
+  result.items = items;
+  if (!firstPage.hasMore || firstPage.totalCount <= items.length) {
+    return result;
+  }
+  const totalPages = Math.ceil(firstPage.totalCount / pageSize);
+  let stop = false;
+  for (let start = 2; start <= totalPages && !stop; start += maxParallel) {
+    if (start > 2) {
+      const waiting: Promise<void> = source.wait(gapMs);
+      await waiting;
+    }
+    const pages: number[] = [];
+    for (let pn = start; pn < start + maxParallel && pn <= totalPages; pn++) {
+      pages.push(pn);
+    }
+    let chunkRisk = false;
+    const fetched = await Promise.all(pages.map((pn: number): Promise<BiliFavPage | null> =>
+      source.fetchPage(pn).catch((error: Error): BiliFavPage | null => {
+        if (isBiliRiskControlError(error)) {
+          chunkRisk = true;
+        } else if (source.onPageError !== undefined) {
+          source.onPageError(pn, error);
+        }
+        return null;
+      })
+    ));
+    for (const page of fetched) {
+      if (page === null) {
+        result.missingPages += 1;
+        continue;
+      }
+      appendBiliFavItems(items, seen, page.items);
+      if (!page.hasMore) {
+        stop = true;
+      }
+    }
+    if (chunkRisk) {
+      result.riskControl = true;
+      if (!stop) {
+        result.missingPages += Math.max(0, totalPages - pages[pages.length - 1]);
+        stop = true;
+      }
+    }
+  }
+  return result;
+}
+
+function appendBiliFavItems(items: BiliFavMedia[], seen: Set<string>, pageItems: BiliFavMedia[]): void {
+  for (const item of pageItems) {
+    const key = biliFavMediaDedupKey(item);
+    if (!seen.has(key)) {
+      seen.add(key);
+      items.push(item);
+    }
+  }
+}
+
 /** True when an error is Bilibili's anti-crawl HTTP 412 risk-control response. */
 export function isBiliRiskControlError(error: Error): boolean {
   return error.message.indexOf('HTTP 412') >= 0;
@@ -238,4 +333,37 @@ export function biliFavBusinessError(json: string): string {
   } catch (_error) {
     return '';
   }
+}
+
+/**
+ * Validates the structural envelope of a favorite-folder response so a broken
+ * HTTP 200 body (non-JSON anti-bot page, missing business code, or code=0
+ * without a data object) is rejected instead of parsing into a successful
+ * empty page (which would stop pagination without counting missingPages).
+ * Returns '' for a well-formed envelope (non-zero business codes are reported
+ * separately by biliFavBusinessError).
+ */
+export function biliFavResponseStructureError(json: string): string {
+  let parsed: Object;
+  try {
+    parsed = JSON.parse(json) as Object;
+  } catch (_error) {
+    return 'B 站收藏夹接口返回了非 JSON 响应';
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return 'B 站收藏夹接口返回了非对象响应';
+  }
+  const root = parsed as Record<string, Object>;
+  const codeRaw = root['code'];
+  if (codeRaw === undefined || codeRaw === null || !Number.isFinite(Number(codeRaw))) {
+    return 'B 站收藏夹接口响应缺少业务码';
+  }
+  if (Number(codeRaw) !== 0) {
+    return '';
+  }
+  const dataRaw = root['data'];
+  if (dataRaw === undefined || dataRaw === null || typeof dataRaw !== 'object' || Array.isArray(dataRaw)) {
+    return 'B 站收藏夹接口响应缺少有效的 data 对象';
+  }
+  return '';
 }

@@ -17,8 +17,11 @@ import {
   BiliFavPage,
   parseBiliFavFolderList,
   parseBiliFavResourcePage,
-  biliFavMediaDedupKey,
+  BiliFavCollectionResult,
+  BiliFavPageSource,
+  collectBiliFavFolderPages,
   biliFavBusinessError,
+  biliFavResponseStructureError,
   isBiliRiskControlError
 } from './BiliFavParser';
 import { BiliCookieRepository } from '../data/auth/BiliCookieRepository';
@@ -53,21 +56,6 @@ interface BiliSearchData {
   /** 服务端分页元数据（numPages 从 1 计）。 */
   numPages?: number;
   page?: number;
-}
-
-/**
- * 收藏夹全量拉取结果（上游 BiliPagedItems）：missingPages>0 表示 items 只是部分
- * 内容（非风控分页失败或被 412 中止后的剩余分页）。会覆盖持久化镜像歌单的调用方
- * 必须拒绝不完整结果，不能拿部分快照做对账删除。
- */
-export class BiliFavCollectionResult {
-  items: BiliFavMedia[] = [];
-  missingPages: number = 0;
-  riskControl: boolean = false;
-
-  isComplete(): boolean {
-    return this.missingPages === 0;
-  }
 }
 
 /** 搜索分页结果（上游 BiliVideoSearchPage 的鸿蒙子集）。 */
@@ -620,9 +608,14 @@ export class BiliApi {
       }
       throw e;
     }
+    const context = `（收藏夹 ${mediaId} 第 ${page} 页）`;
     const businessError = biliFavBusinessError(text);
     if (businessError.length > 0) {
-      throw new Error(businessError);
+      throw new Error(`${businessError}${context}`);
+    }
+    const structureError = biliFavResponseStructureError(text);
+    if (structureError.length > 0) {
+      throw new Error(`${structureError}${context}`);
     }
     return parseBiliFavResourcePage(text);
   }
@@ -650,55 +643,19 @@ export class BiliApi {
    */
   static async getAllFavFolderItemsResult(mediaId: number,
     firstPage: BiliFavPage | null = null): Promise<BiliFavCollectionResult> {
-    const result = new BiliFavCollectionResult();
     const first = firstPage !== null ? firstPage : await BiliApi.getFavFolderPage(mediaId, 1);
-    const items: BiliFavMedia[] = [];
-    const seen = new Set<string>();
-    BiliApi.appendFavPageItems(items, seen, first.items);
-    if (!first.hasMore || first.totalCount <= items.length) {
-      result.items = items;
-      return result;
+    const source: BiliFavPageSource = {
+      fetchPage: (page: number): Promise<BiliFavPage> => BiliApi.getFavFolderPage(mediaId, page),
+      wait: (ms: number): Promise<void> => BiliApi.delay(ms),
+      onPageError: (page: number, error: Error): void => {
+        Logger.warn(`bili fav page ${page} failed: ${error.message}`);
+      }
+    };
+    const result = await collectBiliFavFolderPages(first, FAV_PAGE_SIZE,
+      MAX_PARALLEL_FAV_PAGE_REQUESTS, FAV_PAGE_CHUNK_GAP_MS, source);
+    if (result.riskControl) {
+      Logger.warn(`bili fav ${mediaId} fetch stopped by risk control, missing=${result.missingPages}`);
     }
-    const totalPages = Math.ceil(first.totalCount / FAV_PAGE_SIZE);
-    let stop = false;
-    for (let start = 2; start <= totalPages && !stop; start += MAX_PARALLEL_FAV_PAGE_REQUESTS) {
-      if (start > 2) {
-        await BiliApi.delay(FAV_PAGE_CHUNK_GAP_MS);
-      }
-      const pages: number[] = [];
-      for (let pn = start; pn < start + MAX_PARALLEL_FAV_PAGE_REQUESTS && pn <= totalPages; pn++) {
-        pages.push(pn);
-      }
-      let chunkRisk = false;
-      const fetched = await Promise.all(pages.map((pn: number): Promise<BiliFavPage | null> =>
-        BiliApi.getFavFolderPage(mediaId, pn).catch((error: Error): BiliFavPage | null => {
-          if (isBiliRiskControlError(error)) {
-            chunkRisk = true;
-          } else {
-            Logger.warn(`bili fav page ${pn} failed: ${error.message}`);
-          }
-          return null;
-        })
-      ));
-      for (const page of fetched) {
-        if (page === null) {
-          result.missingPages += 1;
-          continue;
-        }
-        BiliApi.appendFavPageItems(items, seen, page.items);
-        if (!page.hasMore) {
-          stop = true;
-        }
-      }
-      if (!stop && chunkRisk) {
-        // 412 之后不再请求剩余页（避免继续加剧风控），全部计为缺失页。
-        result.riskControl = true;
-        result.missingPages += Math.max(0, totalPages - pages[pages.length - 1]);
-        stop = true;
-        Logger.warn(`bili fav ${mediaId} fetch stopped by risk control at page batch ${start}, missing=${result.missingPages}`);
-      }
-    }
-    result.items = items;
     return result;
   }
 
@@ -706,16 +663,6 @@ export class BiliApi {
     return new Promise<void>((resolve: () => void) => {
       setTimeout(resolve, ms);
     });
-  }
-
-  private static appendFavPageItems(items: BiliFavMedia[], seen: Set<string>, pageItems: BiliFavMedia[]): void {
-    for (const item of pageItems) {
-      const key = biliFavMediaDedupKey(item);
-      if (!seen.has(key)) {
-        seen.add(key);
-        items.push(item);
-      }
-    }
   }
 
   private static stripHtml(text: string): string {
