@@ -17,7 +17,9 @@ import {
   BiliFavPage,
   parseBiliFavFolderList,
   parseBiliFavResourcePage,
-  biliFavMediaDedupKey
+  biliFavMediaDedupKey,
+  biliFavBusinessError,
+  isBiliRiskControlError
 } from './BiliFavParser';
 import { BiliCookieRepository } from '../data/auth/BiliCookieRepository';
 import {
@@ -53,6 +55,21 @@ interface BiliSearchData {
   page?: number;
 }
 
+/**
+ * 收藏夹全量拉取结果（上游 BiliPagedItems）：missingPages>0 表示 items 只是部分
+ * 内容（非风控分页失败或被 412 中止后的剩余分页）。会覆盖持久化镜像歌单的调用方
+ * 必须拒绝不完整结果，不能拿部分快照做对账删除。
+ */
+export class BiliFavCollectionResult {
+  items: BiliFavMedia[] = [];
+  missingPages: number = 0;
+  riskControl: boolean = false;
+
+  isComplete(): boolean {
+    return this.missingPages === 0;
+  }
+}
+
 /** 搜索分页结果（上游 BiliVideoSearchPage 的鸿蒙子集）。 */
 export class BiliSearchPage {
   items: SongItem[] = [];
@@ -82,8 +99,11 @@ interface BiliDash {
 
 const FAV_PAGE_SIZE: number = 20;
 // Concurrent page fetches when draining a whole favorite folder (mirrors
-// Android BiliClient.MAX_PARALLEL_PAGE_REQUESTS).
-const MAX_PARALLEL_FAV_PAGE_REQUESTS: number = 6;
+// Android BiliClient.MAX_PARALLEL_PAGE_REQUESTS; 6-way bursts over a 50-page
+// folder tripped Bilibili HTTP 412 risk control).
+const MAX_PARALLEL_FAV_PAGE_REQUESTS: number = 3;
+// Gap between page batches (mirrors Android BiliClient.PAGE_CHUNK_GAP_MS).
+const FAV_PAGE_CHUNK_GAP_MS: number = 250;
 const WBI_CACHE_MS: number = 10 * 60 * 1000; // mirrors Android WBI_CACHE_MS
 const FAV_FOLDER_WEB_LOCATION: string = '333.1387';
 
@@ -588,40 +608,81 @@ export class BiliApi {
     if (keyword.length > 0) {
       url += `&keyword=${encodeURIComponent(keyword)}`;
     }
-    const text = await HttpClient.getText(url, BiliApi.biliHeaders(), 15000, true);
+    let text = '';
+    try {
+      text = await HttpClient.getText(url, BiliApi.biliHeaders(), 15000, true);
+    } catch (error) {
+      const e = error as Error;
+      if (isBiliRiskControlError(e)) {
+        // B 站 WAF 对收藏夹接口的 412 是风控拦截（频次过高/环境异常），翻译成
+        // 可操作的中文提示；保留 HTTP 412 字样供上层识别风控并停止后续请求。
+        throw new Error(`B 站风控限制（HTTP 412），请稍后再试或切换网络（收藏夹 ${mediaId} 第 ${page} 页）`);
+      }
+      throw e;
+    }
+    const businessError = biliFavBusinessError(text);
+    if (businessError.length > 0) {
+      throw new Error(businessError);
+    }
     return parseBiliFavResourcePage(text);
   }
 
   /**
    * Fetches every item of a favorite folder (Android getAllFavFolderItems:
    * stop at !has_more or count reached, failed pages skipped, entries deduped
-   * by type:id:bvid). Remaining pages are drained in small parallel chunks so
-   * large folders do not pay one full round-trip per page; ordering still
-   * follows page order.
+   * by type:id:bvid). Callers that tolerate partial results (favorite-page
+   * import) use this wrapper; source sync uses getAllFavFolderItemsResult and
+   * rejects incomplete snapshots.
    */
   static async getAllFavFolderItems(mediaId: number): Promise<BiliFavMedia[]> {
-    const first = await BiliApi.getFavFolderPage(mediaId, 1);
+    const result = await BiliApi.getAllFavFolderItemsResult(mediaId);
+    return result.items;
+  }
+
+  /**
+   * Fetches every item of a favorite folder and reports incomplete results
+   * (Android getAllFavFolderItemsResult / BiliPagedItems): remaining pages are
+   * drained in batches of MAX_PARALLEL_FAV_PAGE_REQUESTS with
+   * FAV_PAGE_CHUNK_GAP_MS between batches — a 1000-item folder is 50 pages and
+   * fast 6-way bursts trip Bilibili HTTP 412 risk control. On a 412 the rest of
+   * the folder is not requested (stops compounding the throttle) and counted in
+   * missingPages; other page failures are skipped as before and also counted.
+   */
+  static async getAllFavFolderItemsResult(mediaId: number,
+    firstPage: BiliFavPage | null = null): Promise<BiliFavCollectionResult> {
+    const result = new BiliFavCollectionResult();
+    const first = firstPage !== null ? firstPage : await BiliApi.getFavFolderPage(mediaId, 1);
     const items: BiliFavMedia[] = [];
     const seen = new Set<string>();
     BiliApi.appendFavPageItems(items, seen, first.items);
     if (!first.hasMore || first.totalCount <= items.length) {
-      return items;
+      result.items = items;
+      return result;
     }
     const totalPages = Math.ceil(first.totalCount / FAV_PAGE_SIZE);
     let stop = false;
     for (let start = 2; start <= totalPages && !stop; start += MAX_PARALLEL_FAV_PAGE_REQUESTS) {
+      if (start > 2) {
+        await BiliApi.delay(FAV_PAGE_CHUNK_GAP_MS);
+      }
       const pages: number[] = [];
       for (let pn = start; pn < start + MAX_PARALLEL_FAV_PAGE_REQUESTS && pn <= totalPages; pn++) {
         pages.push(pn);
       }
+      let chunkRisk = false;
       const fetched = await Promise.all(pages.map((pn: number): Promise<BiliFavPage | null> =>
         BiliApi.getFavFolderPage(mediaId, pn).catch((error: Error): BiliFavPage | null => {
-          Logger.warn(`bili fav page ${pn} failed: ${error.message}`);
+          if (isBiliRiskControlError(error)) {
+            chunkRisk = true;
+          } else {
+            Logger.warn(`bili fav page ${pn} failed: ${error.message}`);
+          }
           return null;
         })
       ));
       for (const page of fetched) {
         if (page === null) {
+          result.missingPages += 1;
           continue;
         }
         BiliApi.appendFavPageItems(items, seen, page.items);
@@ -629,8 +690,22 @@ export class BiliApi {
           stop = true;
         }
       }
+      if (!stop && chunkRisk) {
+        // 412 之后不再请求剩余页（避免继续加剧风控），全部计为缺失页。
+        result.riskControl = true;
+        result.missingPages += Math.max(0, totalPages - pages[pages.length - 1]);
+        stop = true;
+        Logger.warn(`bili fav ${mediaId} fetch stopped by risk control at page batch ${start}, missing=${result.missingPages}`);
+      }
     }
-    return items;
+    result.items = items;
+    return result;
+  }
+
+  private static delay(ms: number): Promise<void> {
+    return new Promise<void>((resolve: () => void) => {
+      setTimeout(resolve, ms);
+    });
   }
 
   private static appendFavPageItems(items: BiliFavMedia[], seen: Set<string>, pageItems: BiliFavMedia[]): void {

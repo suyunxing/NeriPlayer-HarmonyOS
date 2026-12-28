@@ -7,7 +7,9 @@ import {
   ensureBiliHttps,
   stripBiliEm,
   BiliFavMedia,
-  BiliFavFolderSummary
+  BiliFavFolderSummary,
+  isBiliRiskControlError,
+  biliFavBusinessError
 } from '../../../main/ets/network/BiliFavParser';
 import { MusicPlatform } from '../../../main/ets/model/MusicPlatform';
 
@@ -140,6 +142,21 @@ export default function biliFavParserTest(): void {
       expect(ensureBiliHttps('//x.com/a.jpg')).assertEqual('https://x.com/a.jpg');
       expect(ensureBiliHttps('https://x.com/a.jpg')).assertEqual('https://x.com/a.jpg');
       expect(ensureBiliHttps('')).assertEqual('');
+    });
+
+    it('riskControlErrorRecognizesHttp412', 0, () => {
+      expect(isBiliRiskControlError(new Error('HTTP 412 for GET https://api.bilibili.com/x/v3/fav/resource/list'))).assertTrue();
+      expect(isBiliRiskControlError(new Error('B 站风控限制（HTTP 412），请稍后再试或切换网络'))).assertTrue();
+      expect(isBiliRiskControlError(new Error('HTTP 500 for GET'))).assertFalse();
+      expect(isBiliRiskControlError(new Error('timeout'))).assertFalse();
+    });
+
+    it('businessErrorSurfacesNonZeroCodeInsteadOfEmptyFolder', 0, () => {
+      expect(biliFavBusinessError(NOT_LOGGED_IN_JSON).indexOf('code=-101') >= 0).assertTrue();
+      expect(biliFavBusinessError('{"code":-352,"message":"风控校验失败"}').indexOf('code=-352') >= 0).assertTrue();
+      expect(biliFavBusinessError(RESOURCE_PAGE_JSON)).assertEqual('');
+      expect(biliFavBusinessError('{"message":"no code"}')).assertEqual('');
+      expect(biliFavBusinessError('<html>412 Access denied</html>')).assertEqual('');
     });
 
     it('stripEmRemovesHighlightTags', 0, () => {

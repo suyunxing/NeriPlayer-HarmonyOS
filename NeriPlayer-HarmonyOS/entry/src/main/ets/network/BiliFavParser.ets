@@ -206,3 +206,36 @@ export function biliFavMediaToSongItem(media: BiliFavMedia): SongItem {
 export function biliFavMediaDedupKey(media: BiliFavMedia): string {
   return `${media.type}:${media.id}:${media.bvid}`;
 }
+
+/** True when an error is Bilibili's anti-crawl HTTP 412 risk-control response. */
+export function isBiliRiskControlError(error: Error): boolean {
+  return error.message.indexOf('HTTP 412') >= 0;
+}
+
+/**
+ * Non-zero JSON business code from a favorite-folder response, formatted as a
+ * user-facing error, or '' when the response is a successful document.
+ * HTTP 200 with code != 0 (e.g. -101 not logged in / -352 risk control) must
+ * fail loudly instead of degrading to an empty folder (Android
+ * BiliHttpErrorBoundaryTest). Malformed/non-JSON bodies (412 HTML pages) are
+ * handled by the HTTP layer instead.
+ */
+export function biliFavBusinessError(json: string): string {
+  try {
+    const root = JSON.parse(json) as Record<string, Object>;
+    const codeRaw = root['code'];
+    if (codeRaw === undefined || codeRaw === null) {
+      return '';
+    }
+    const code = Number(codeRaw);
+    if (!Number.isFinite(code) || code === 0) {
+      return '';
+    }
+    const messageRaw = root['message'] ?? root['msg'] ?? '';
+    const message = String(messageRaw);
+    const suffix = message.length > 0 ? ` ${message}` : '';
+    return `B 站收藏夹接口返回错误（code=${code}${suffix}）`;
+  } catch (_error) {
+    return '';
+  }
+}
