@@ -6,6 +6,7 @@ import { SongItem } from '../model/SongItem';
 import { MusicPlatform } from '../model/MusicPlatform';
 import { SettingsRepository } from '../data/SettingsRepository';
 import { BiliApi } from './BiliApi';
+import { bilibiliCidOf } from './BiliPartSupport';
 import { NeteaseApi } from './NeteaseApi';
 import { YouTubeMusicApi } from './YouTubeMusicApi';
 import { YtmStreamResolver } from './ytm/YtmStreamResolver';
@@ -50,7 +51,7 @@ export class StreamResolver {
         if (bvid.length === 0) {
           return '';
         }
-        return BiliApi.resolveAudioUrl(bvid);
+        return BiliApi.resolveAudioUrl(bvid, bilibiliCidOf(song));
       }
       case MusicPlatform.YOUTUBE_MUSIC: {
         const videoId = song.audioId;

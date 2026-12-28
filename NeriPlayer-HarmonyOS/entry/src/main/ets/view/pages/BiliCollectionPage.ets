@@ -13,7 +13,14 @@ import { PlayerManager } from '../../player/PlayerManager';
 import { resolvePlaylistPlaybackStartIndex } from '../../player/queue/QueueEngine';
 import { Theme } from '../Theme';
 import { AccentScheme } from '../theme/AccentScheme';
+import {
+  BiliPlayIntentGuard,
+  buildBiliPartSongs,
+  encodeBiliPartRows,
+  shouldOpenBiliPartsPicker
+} from '../../network/BiliPartSupport';
 import { SongRow } from '../components/SongRow';
+import { BiliPartsSheetContent } from '../components/BiliPartsSheet';
 import { SongListDataSource } from '../components/SongListDataSource';
 import { EmptyState, LoadingState } from '../components/Ui';
 import { Router } from '../Router';
@@ -41,6 +48,15 @@ export struct BiliCollectionPage {
   @State loading: boolean = true;
   @State loadingMore: boolean = false;
   @State loadError: string = '';
+  /** B 站多 P 视频的分 P 选择面板（点击单行视频时按需加载）。 */
+  @State partsSheetOpen: boolean = false;
+  @State partsTitle: string = '';
+  @State partsPagesJson: string = '';
+  private partsSongs: SongItem[] = [];
+  /** 在途分 P 探测的意图代号（0=无）；与 playIntent 绑定，旧探测作废后锁自动失效。 */
+  private sniffingToken: number = 0;
+  /** 播放意图代号：所有播放入口（全部播放/随机播放/行点击/选分 P）都会推进，旧探测失效。 */
+  private playIntent: BiliPlayIntentGuard = new BiliPlayIntentGuard();
   /** 供 HdsNavDestination.bindToScrollable 绑定的列表控制器。 */
   private scroller: Scroller = new Scroller();
   private songsDs: SongListDataSource = new SongListDataSource();
@@ -188,11 +204,89 @@ export struct BiliCollectionPage {
       shuffle,
       Math.floor(Math.random() * this.songs.length)
     );
+    // 新的播放意图：尚未返回的行点击分 P 探测立即失效（旧探测不弹面板/不覆盖播放）。
+    this.playIntent.next();
     PlayerManager.setShuffle(shuffle);
     PlayerManager.playPlaylist(this.songs, startIndex);
     Router.push(Router.NOW_PLAYING);
   }
 
+  /** 点击视频：B 站整视频先查分 P（>1 弹分 P 面板，队列=该视频全部分 P）；否则原路径。 */
+  /** 是否已有仍有效（未被新播放意图作废）的分 P 探测在途。 */
+  private probingParts(): boolean {
+    return this.sniffingToken !== 0 && this.playIntent.isCurrent(this.sniffingToken);
+  }
+
+  private async playSongAt(index: number): Promise<void> {
+    const song = this.songs[index];
+    if (song === undefined) {
+      return;
+    }
+    if (this.probingParts()) {
+      return;
+    }
+    // 领取当前播放意图代号：探测等待期间若用户点「全部播放/随机播放」或选分 P，
+    // 代号推进，本次探测返回后直接丢弃，不再开面板或回退播放覆盖新操作。
+    const intent = this.playIntent.next();
+    const songs = this.songs;
+    if (!shouldOpenBiliPartsPicker(song)) {
+      PlayerManager.playPlaylist(songs, index);
+      Router.push(Router.NOW_PLAYING);
+      return;
+    }
+    this.sniffingToken = intent;
+    try {
+      const info = await BiliApi.getVideoInfo(song.audioId);
+      if (!this.playIntent.isCurrent(intent)) {
+        return;
+      }
+      if (info.pages.length > 1) {
+        const partSongs = buildBiliPartSongs(info, song.effectiveCoverUrl);
+        if (partSongs.length > 1) {
+          this.partsTitle = info.title.length > 0 ? info.title : song.displayName;
+          this.partsPagesJson = encodeBiliPartRows(info.pages);
+          this.partsSongs = partSongs;
+          this.partsSheetOpen = true;
+          return;
+        }
+      }
+    } catch (_error) {
+      // wbi/view 失败（风控/弱网）退回原播放路径，不阻断点歌。
+    } finally {
+      // 只有仍持有当前探测锁时才释放：旧探测的 finally 不能清掉新探测的锁。
+      if (this.sniffingToken === intent) {
+        this.sniffingToken = 0;
+      }
+    }
+    if (!this.playIntent.isCurrent(intent)) {
+      return;
+    }
+    if (songs[index] !== undefined) {
+      PlayerManager.playPlaylist(songs, index);
+      Router.push(Router.NOW_PLAYING);
+    }
+  }
+
+  private playPickedPart(index: number): void {
+    this.partsSheetOpen = false;
+    if (index < 0 || index >= this.partsSongs.length) {
+      return;
+    }
+    this.playIntent.next();
+    PlayerManager.playPlaylist(this.partsSongs, index);
+    Router.push(Router.NOW_PLAYING);
+  }
+
+  @Builder
+  partsSheetBuilder() {
+    BiliPartsSheetContent({
+      title: this.partsTitle,
+      pagesJson: this.partsPagesJson,
+      onPick: (index: number): void => {
+        this.playPickedPart(index);
+      }
+    })
+  }
   private title(): string {
     if (this.headerTitle.length > 0) {
       return this.headerTitle;
@@ -275,8 +369,7 @@ export struct BiliCollectionPage {
                     songJson: song.toJson(),
                     index: index,
                     onPlay: () => {
-                      PlayerManager.playPlaylist(this.songs, index);
-                      Router.push(Router.NOW_PLAYING);
+                      this.playSongAt(index);
                     }
                   })
                 }
@@ -320,12 +413,22 @@ export struct BiliCollectionPage {
       .width('100%')
       .height('100%')
       .backgroundColor(this.schemeBg(Theme.isDark()))
+      .bindSheet($$this.partsSheetOpen, this.partsSheetBuilder(), {
+        detents: [SheetSize.MEDIUM, SheetSize.LARGE],
+        dragBar: true,
+        showClose: false,
+        onDisappear: () => {
+          this.partsSheetOpen = false;
+        }
+      })
     }
     .titleBar(subPageTitleBar(this.title()))
     .bindToScrollable([this.scroller])
     .backgroundColor(Color.Transparent)
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .onWillDisappear(() => {
+      // 离开页面即作废未返回的分 P 探测：旧请求返回后不得再弹面板或覆盖当前播放。
+      this.playIntent.next();
       Router.notifyReturned();
     })
   }

@@ -468,12 +468,14 @@ export class BiliApi {
    * platform=pc answers the DASH manifest. Unsigned playurl answers code
    * -400 since the 2024 risk control tightening.
    */
-  static async resolveAudioUrl(bvid: string): Promise<string> {
+  static async resolveAudioUrl(bvid: string, cid: number = 0): Promise<string> {
     await BiliApi.ensureAnonymousFingerprint();
-    const cid = await BiliApi.resolveCid(bvid);
+    // Explicit cid (multi-part song) wins over the default first-page cid;
+    // it is never written into cidCache, whose key is bvid only.
+    const resolvedCid = cid > 0 ? cid : await BiliApi.resolveCid(bvid);
     const params = new Map<string, string>();
     params.set('bvid', bvid);
-    params.set('cid', `${cid}`);
+    params.set('cid', `${resolvedCid}`);
     params.set('fnval', '272');
     params.set('fnver', '0');
     params.set('fourk', '0');
@@ -483,7 +485,7 @@ export class BiliApi {
     const text = await HttpClient.getText(url, BiliApi.biliHeaders(), 15000, true);
     const response = JSON.parse(text) as BiliPlayUrlResponse;
     if (response.code !== 0) {
-      throw new Error(`requestPlayUrl failed: code=${response.code} bvid=${bvid} cid=${cid} message=${response.message ?? ''}`);
+      throw new Error(`requestPlayUrl failed: code=${response.code} bvid=${bvid} cid=${resolvedCid} message=${response.message ?? ''}`);
     }
     const audioList = response.data?.dash?.audio ?? [];
     if (audioList.length === 0) {
