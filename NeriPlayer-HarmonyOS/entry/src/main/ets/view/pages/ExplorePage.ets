@@ -60,6 +60,8 @@ export struct ExplorePage {
   private searchedKeyword: string = '';
   /** 由 util/WindowMetrics.ets 发布，这里只用来决定空态是否竖向居中。 */
   @StorageProp('ui.breakpoint') breakpoint: string = 'sm';
+  /** 手势条避让：结果列表尾部额外让位高度，与 HomePage 同规则。 */
+  @StorageProp('ui.bottomLiftVp') bottomLift: number = 0;
   /** 常驻 Tab 页的显式刷新钩子，详见 HomePage 同名成员。 */
   @StorageProp('np.default_start_tab') activeTab: number = 0;
   @StorageProp('ui.refreshTick') @Watch('onRefreshTick') refreshTick: number = 0;
@@ -614,6 +616,13 @@ export struct ExplorePage {
               })
             }
           }, (creator: YtmCreatorSummary) => creator.browseId)
+          // 悬浮底栏组避让：内容仍可滚到栏下，尾部留白让末项完整露出可点
+          // （与 HomePage 滚动内容 padding.bottom 同规则；lg 手机走底栏分支后同样生效）。
+          ListItem() {
+            Column()
+              .width('100%')
+              .height(24 + FLOAT_TAB_CLEARANCE + this.bottomLift)
+          }
         }
         .layoutWeight(1)
         .scrollBar(BarState.Off)
@@ -656,6 +665,13 @@ export struct ExplorePage {
               .padding(14)
               .alignItems(HorizontalAlign.Center)
             }
+          }
+          // 悬浮底栏组避让：内容仍可滚到栏下，尾部留白让末项完整露出可点
+          // （与 HomePage 滚动内容 padding.bottom 同规则；lg 手机走底栏分支后同样生效）。
+          ListItem() {
+            Column()
+              .width('100%')
+              .height(24 + FLOAT_TAB_CLEARANCE + this.bottomLift)
           }
         }
         .layoutWeight(1)
