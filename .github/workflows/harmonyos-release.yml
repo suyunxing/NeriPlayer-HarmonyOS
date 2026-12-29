@@ -1,5 +1,5 @@
 # 发布流水线：tag 驱动自动出包 GitHub Release。
-# 打 tag（v1.2.3 格式）→ 写版本号进 AppScope/app.json5 → release 构建 →
+# 正式版 / 补丁版 / Beta / RC 标签 → 写版本号进 AppScope/app.json5 → release 构建 →
 # 未签名 HAP + SHA256SUMS + INSTALL.md（自行签名安装指南）上传到 GitHub Release。
 #
 # 红线：产物为 unsigned HAP。签名材料/口令/UDID 永远不进 GitHub
@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: '要发布的已存在 tag（vX.Y.Z 格式，须已 push）'
+        description: '已推送的标签：vX.Y.Z、vX.Y.0-beta.N 或 vX.Y.0-rc.N'
         required: true
         type: string
 
@@ -39,22 +39,59 @@ jobs:
     steps:
       # 该步运行于 checkout 之前，工程子目录尚不存在，必须显式回到 workspace
       - name: Resolve release tag
+        id: version
         working-directory: ${{ github.workspace }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          echo "TAG=$TAG" >> "$GITHUB_ENV"
-          # tag 必须已存在（dispatch 传名、push 天然存在）。
-          # 此时还没有本地 git 仓库，用 gh api 查远程（不依赖 origin remote 配置）。
-          if ! gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/$TAG" >/dev/null 2>&1; then
-            echo "::error::tag $TAG 不存在于远端，先 git push origin $TAG"
-            exit 1
-          fi
-          # 版本格式校验：vX.Y.Z（允许 -rc.1 等预发布后缀，versionName 保留后缀）
-          if ! echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
-            echo "::error::tag $TAG 不符合 vX.Y.Z 格式"
-            exit 1
-          fi
+          python3 - <<'PYEOF'
+          import os, re, subprocess
+
+          tag = os.environ['TAG']
+          repo = os.environ['GITHUB_REPOSITORY']
+          number = r'(?:0|[1-9][0-9]*)'
+          pattern = rf'v({number})\.({number})\.({number})(?:-(beta|rc)\.([1-9][0-9]*))?'
+          match = re.fullmatch(pattern, tag)
+          if not match:
+              raise SystemExit('标签应为 vX.Y.Z、vX.Y.0-beta.N 或 vX.Y.0-rc.N；序号从 1 开始，不加前导零')
+          major, minor, patch, stage, serial = match.groups()
+          if stage and patch != '0':
+              raise SystemExit('Beta / RC 只用于功能版本；正式版的纯修复请使用无后缀的补丁号')
+
+          # 只看已发布版本；失败构建留下的标签和草稿不占用序号。
+          subprocess.run(['gh', 'api', '--silent', f'repos/{repo}/git/ref/tags/{tag}'], check=True)
+          releases = subprocess.check_output([
+              'gh', 'api', '--paginate', f'repos/{repo}/releases?per_page=100',
+              '--jq', '.[] | select(.draft == false) | .tag_name'
+          ], text=True).splitlines()
+          base = f'v{major}.{minor}'
+          if stage:
+              # 同一目标版本不可从正式版退回预发布，也不可从 RC 退回 Beta。
+              if f'{base}.0' in releases:
+                  raise SystemExit('该版本已转正；请使用下一功能版本或正式补丁号')
+              latest = 0
+              for previous in releases:
+                  prior = re.fullmatch(pattern, previous)
+                  if not prior or prior.group(1, 2, 3) != (major, minor, patch) or not prior[4]:
+                      continue
+                  if stage == 'beta' and prior[4] == 'rc':
+                      raise SystemExit('该版本已经进入 RC；新增功能请使用下一功能版本的 Beta')
+                  if prior[4] == stage:
+                      latest = max(latest, int(prior[5]))
+              # 允许重试当前版本；不能跳号或覆盖较早的预发布。
+              if int(serial) != latest + 1 and not (tag in releases and int(serial) == latest):
+                  raise SystemExit(f'下一预发布标签应为 {base}.0-{stage}.{latest + 1}')
+          elif patch != '0' and tag not in releases:
+              previous = f'{base}.{int(patch) - 1}'
+              if previous not in releases:
+                  raise SystemExit(f'补丁版必须基于已发布的正式版 {previous}')
+
+          channel = {'beta': 'Beta 功能测试版', 'rc': 'RC 候选版'}.get(stage,
+                     '正式版' if patch == '0' else '补丁版')
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              print(f'channel={channel}', file=output)
+              print(f'prerelease={str(stage is not None).lower()}', file=output)
+          PYEOF
 
       - name: Checkout (full history for release notes)
         uses: actions/checkout@v7
@@ -233,11 +270,11 @@ jobs:
           working_directory: NeriPlayer-HarmonyOS
           fail_on_unmatched_files: true
           tag_name: ${{ env.TAG }}
-          name: NeriPlayer ${{ env.TAG }}
+          name: NeriPlayer ${{ env.TAG }}（${{ steps.version.outputs.channel }}）
           draft: false
-          prerelease: ${{ contains(env.TAG, '-') }}
+          prerelease: ${{ steps.version.outputs.prerelease == 'true' }}
           body: |
-            ## NeriPlayer ${{ env.TAG }}
+            ## NeriPlayer ${{ env.TAG }}（${{ steps.version.outputs.channel }}）
 
             - 构建模式：release（未签名）
             - 最低系统：HarmonyOS API 26
