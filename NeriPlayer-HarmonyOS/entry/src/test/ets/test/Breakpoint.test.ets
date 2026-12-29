@@ -9,7 +9,8 @@ import {
   bottomLiftFor,
   breakpointFor,
   isWide,
-  topInsetFor
+  topInsetFor,
+  wideLayoutFor
 } from '../../../main/ets/util/Breakpoint';
 
 /**
@@ -54,6 +55,22 @@ export default function breakpointTest(): void {
       expect(isWide(BP_LG)).assertTrue();
       expect(isWide(BP_MD)).assertFalse();
       expect(isWide(BP_SM)).assertFalse();
+    });
+
+    it('keeps phone (including unfolded foldables) on the bottom dock at lg', 0, (): void => {
+      // #55：折叠屏展开后宽度跨过 840vp，但设备类型仍是 phone——必须保留底部
+      // dock 与迷你播放条，不能切到侧栏分支。
+      expect(wideLayoutFor(BP_LG, 'phone')).assertFalse();
+      expect(wideLayoutFor(BP_LG, 'default')).assertFalse();
+      expect(wideLayoutFor(BP_LG, '')).assertFalse();
+      // 真正的大屏设备才切侧边栏。
+      expect(wideLayoutFor(BP_LG, 'tablet')).assertTrue();
+      expect(wideLayoutFor(BP_LG, '2in1')).assertTrue();
+      // 设备类型大小写/空白容错。
+      expect(wideLayoutFor(BP_LG, ' Tablet ')).assertTrue();
+      // 未到 lg 断点一律不切侧栏，与设备类型无关。
+      expect(wideLayoutFor(BP_MD, 'tablet')).assertFalse();
+      expect(wideLayoutFor(BP_SM, '2in1')).assertFalse();
     });
 
     it('lifts bottom controls only where a navigation indicator exists', 0, (): void => {

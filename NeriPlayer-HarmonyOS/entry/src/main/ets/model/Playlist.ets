@@ -3,7 +3,7 @@
 import { MusicPlatform } from './MusicPlatform';
 import { SongItem } from './SongItem';
 import { stableKeyOf } from './SongIdentity';
-import { PlaylistSyncSource } from '../sourcesync/SourceSyncModels';
+import { PlaylistSyncSource, sourceKeyOf } from '../sourcesync/SourceSyncModels';
 
 /**
  * Playlist model shared by local playlists, favorites, and remote platform playlists.
@@ -26,6 +26,10 @@ export class Playlist {
    * null, so the addition needs no storage migration.
    */
   syncSource: PlaylistSyncSource | null;
+  /** Canonical multi-source bindings; syncSource remains the first-source alias. */
+  syncSources: PlaylistSyncSource[];
+  manualSongKeys: string[];
+  manualOwnershipKnown: boolean;
 
   constructor(id: string = '', name: string = '', source: MusicPlatform = MusicPlatform.LOCAL) {
     this.id = id;
@@ -38,6 +42,9 @@ export class Playlist {
     this.createdAt = Date.now();
     this.updatedAt = Date.now();
     this.syncSource = null;
+    this.syncSources = [];
+    this.manualSongKeys = [];
+    this.manualOwnershipKnown = false;
   }
 
   /**
@@ -57,8 +64,62 @@ export class Playlist {
     return this.coverUrl;
   }
 
+  /**
+   * Pure normalized view of source bindings: legacy single-source alias is
+   * included and duplicate source keys are dropped (first occurrence wins).
+   * MUST NOT mutate this playlist: it is called from @Watch/build on the
+   * @State-observed playlist, and writing observed fields there retriggers the
+   * watcher recursively until the JS stack overflows (2026-12-28 device report:
+   * playlist pages fell into "没有匹配的歌曲" on every open).
+   */
+  getSyncSources(): PlaylistSyncSource[] {
+    const seen = new Set<string>();
+    const out: PlaylistSyncSource[] = [];
+    const add = (source: PlaylistSyncSource): void => {
+      const key = sourceKeyOf(source);
+      if (seen.has(key)) {
+        return;
+      }
+      seen.add(key);
+      out.push(source);
+    };
+    if (this.syncSources.length > 0) {
+      for (const source of this.syncSources) {
+        add(source);
+      }
+    } else if (this.syncSource !== null) {
+      add(this.syncSource);
+    }
+    return out;
+  }
+
+  /** Materializes the normalized bindings on this instance (non-render paths only). */
+  normalizeSyncSources(): PlaylistSyncSource[] {
+    const sources = this.getSyncSources();
+    this.syncSources = sources;
+    this.syncSource = sources.length > 0 ? sources[0] : null;
+    return sources;
+  }
+
   toJson(): string {
-    return JSON.stringify(this);
+    const sources = this.getSyncSources();
+    // Serialize a pure snapshot: normalizing the live instance here would
+    // mutate the @State-observed playlist during build.
+    const snapshot = new Playlist(this.id, this.name, this.source);
+    snapshot.coverUrl = this.coverUrl;
+    snapshot.description = this.description;
+    snapshot.songKeys = this.songKeys;
+    snapshot.songs = this.songs;
+    snapshot.createdAt = this.createdAt;
+    snapshot.updatedAt = this.updatedAt;
+    snapshot.syncSources = sources;
+    snapshot.syncSource = sources.length > 0 ? sources[0] : null;
+    snapshot.manualSongKeys = this.manualSongKeys;
+    snapshot.manualOwnershipKnown = this.manualOwnershipKnown;
+    // Omit the nullable legacy alias on plain lists; both absent and null parse identically.
+    return JSON.stringify(snapshot, (key: string, value: Object | null): Object | null | undefined => {
+      return key === 'syncSource' && value === null ? undefined : value;
+    });
   }
 
   static fromJson(json: string): Playlist {
@@ -83,7 +144,23 @@ export class Playlist {
     } else {
       playlist.songs = [];
     }
-    playlist.syncSource = PlaylistSyncSource.fromJson(raw['syncSource'] ?? null);
+    const sources = raw['syncSources'];
+    if (sources instanceof Array) {
+      for (const value of sources as Object[]) {
+        const source = PlaylistSyncSource.fromJson(value as Object);
+        if (source !== null) {
+          playlist.syncSources.push(source);
+        }
+      }
+    } else {
+      playlist.syncSource = PlaylistSyncSource.fromJson(raw['syncSource'] ?? null);
+    }
+    const manualKeys = raw['manualSongKeys'];
+    if (manualKeys instanceof Array) {
+      playlist.manualSongKeys = manualKeys.map((key: Object): string => String(key));
+    }
+    playlist.manualOwnershipKnown = Boolean(raw['manualOwnershipKnown'] ?? false);
+    playlist.normalizeSyncSources();
     return playlist;
   }
 }

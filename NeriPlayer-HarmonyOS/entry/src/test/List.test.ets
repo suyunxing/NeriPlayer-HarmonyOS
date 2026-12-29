@@ -18,6 +18,7 @@ import neteasePlaylistWritebackTest from './ets/test/NeteasePlaylistWriteback.te
 import neteaseHomeRecommendationsTest from './ets/test/NeteaseHomeRecommendations.test';
 import exploreLinkRecognizerTest from './ets/test/ExploreLinkRecognizer.test';
 import biliUploaderSpaceTest from './ets/test/BiliUploaderSpace.test';
+import biliPartSupportTest from './ets/test/BiliPartSupport.test';
 import ytmCreatorParserTest from './ets/test/YtmCreatorParser.test';
 import searchTextMatcherTest from './ets/test/SearchTextMatcher.test';
 import startupOnboardingPolicyTest from './ets/test/StartupOnboardingPolicy.test';
@@ -126,6 +127,14 @@ import nowPlayingMotionTest from './ets/test/NowPlayingMotion.test';
 import disclaimerConsentPolicyTest from './ets/test/DisclaimerConsentPolicy.test';
 import lruCacheTest from './ets/test/LruCache.test';
 import sourceSyncTest from './ets/test/SourceSync.test';
+import multiSourcePlaylistTest from './ets/test/MultiSourcePlaylist.test';
+import sourceSyncCoordinatorTest from './ets/test/SourceSyncCoordinator.test';
+import syncPlaylistRestoreTest from './ets/test/SyncPlaylistRestore.test';
+import playlistImportActionsTest from './ets/test/PlaylistImportActions.test';
+import shuffleTasteTest from './ets/test/ShuffleTaste.test';
+import weightedShufflePlannerTest from './ets/test/WeightedShufflePlanner.test';
+import queueEnginePlannedTest from './ets/test/QueueEnginePlanned.test';
+import shufflePersistenceTest from './ets/test/ShufflePersistence.test';
 
 export default function testsuite(): void {
   lrcParserTest();
@@ -228,6 +237,7 @@ export default function testsuite(): void {
   neteaseHomeRecommendationsTest();
   exploreLinkRecognizerTest();
   biliUploaderSpaceTest();
+  biliPartSupportTest();
   ytmCreatorParserTest();
   searchTextMatcherTest();
   startupOnboardingPolicyTest();
@@ -256,4 +266,12 @@ export default function testsuite(): void {
   neteasePhoneLoginSeedTest();
   neteaseWebLoginTest();
   sourceSyncTest();
+  multiSourcePlaylistTest();
+  sourceSyncCoordinatorTest();
+  syncPlaylistRestoreTest();
+  playlistImportActionsTest();
+  shuffleTasteTest();
+  weightedShufflePlannerTest();
+  queueEnginePlannedTest();
+  shufflePersistenceTest();
 }

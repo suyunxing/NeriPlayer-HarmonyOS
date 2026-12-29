@@ -3,20 +3,32 @@
 import { promptAction } from '@kit.ArkUI';
 import { SongItem } from '../../model/SongItem';
 import { MusicPlatform } from '../../model/MusicPlatform';
-import { LocalPlaylistRepository } from '../../data/LocalPlaylistRepository';
+import { PlaylistSyncSource, SOURCE_SYNC_MODE_APPEND } from '../../sourcesync/SourceSyncModels';
+import { PlaylistImportDialog } from '../components/PlaylistImportDialog';
+import { importPlaylistSelection } from '../components/PlaylistImportActions';
+
 import { BiliApi } from '../../network/BiliApi';
-import { BiliFavFolderSummary, biliFavMediaToSongItem } from '../../network/BiliFavParser';
+import { BiliFavFolderSummary, BiliFavMedia, biliFavMediaToSongItem } from '../../network/BiliFavParser';
 import { PlayerManager } from '../../player/PlayerManager';
-import { resolvePlaylistPlaybackStartIndex } from '../../player/queue/QueueEngine';
 import { Theme } from '../Theme';
 import { AccentScheme } from '../theme/AccentScheme';
+import {
+  BiliPlayIntentGuard,
+  buildBiliPartSongs,
+  encodeBiliPartRows,
+  shouldOpenBiliPartsPicker
+} from '../../network/BiliPartSupport';
 import { SongRow } from '../components/SongRow';
+import { BiliPartsSheetContent } from '../components/BiliPartsSheet';
 import { SongListDataSource } from '../components/SongListDataSource';
 import { EmptyState, LoadingState } from '../components/Ui';
 import { Router } from '../Router';
 import { PlaylistHeader, HeaderPill } from '../components/PlaylistHeader';
 import { HdsNavDestination } from '@kit.UIDesignKit';
 import { subPageTitleBar, SubPageBottomFade, SUB_TITLEBAR_SPACE_VP, SUB_BOTTOM_CLEARANCE_VP } from '../components/HdsSubPage';
+
+/** Upper bound on pages pre-fetched before playback to guard bad continuations. */
+const MAX_AUTO_PLAY_PAGES: number = 50;
 
 /**
  * Bilibili favorite-folder detail: header + paged video list (loads more on
@@ -40,10 +52,20 @@ export struct BiliFavPage {
   @State totalCount: number = 0;
   @State loading: boolean = true;
   @State loadingMore: boolean = false;
+  @State preparingPlay: boolean = false;
   @State loadError: string = '';
   @State importing: boolean = false;
   @State showImportDialog: boolean = false;
   @State importName: string = '';
+  /** B 站多 P 视频的分 P 选择面板（点击单行视频时按需加载）。 */
+  @State partsSheetOpen: boolean = false;
+  @State partsTitle: string = '';
+  @State partsPagesJson: string = '';
+  private partsSongs: SongItem[] = [];
+  /** 在途分 P 探测的意图代号（0=无）；与 playIntent 绑定，旧探测作废后锁自动失效。 */
+  private sniffingToken: number = 0;
+  /** 播放意图代号：所有播放入口（全部播放/随机播放/行点击/选分 P）都会推进，旧探测失效。 */
+  private playIntent: BiliPlayIntentGuard = new BiliPlayIntentGuard();
   /** 供 HdsNavDestination.bindToScrollable 绑定的收藏夹列表控制器。 */
   private scroller: Scroller = new Scroller();
 
@@ -61,6 +83,7 @@ export struct BiliFavPage {
   private page: number = 1;
   private hasMore: boolean = false;
   private seenBvids: Set<string> = new Set();
+  private lastPageError: string = '';
 
   private mediaId(): number {
     const id = Number(this.favParam);
@@ -71,6 +94,82 @@ export struct BiliFavPage {
     await this.reload();
   }
 
+  /** 点击视频：B 站整视频先查分 P（>1 弹分 P 面板，队列=该视频全部分 P）；否则原路径。 */
+  /** 是否已有仍有效（未被新播放意图作废）的分 P 探测在途。 */
+  private probingParts(): boolean {
+    return this.sniffingToken !== 0 && this.playIntent.isCurrent(this.sniffingToken);
+  }
+
+  private async playSongAt(index: number): Promise<void> {
+    const song = this.songs[index];
+    if (song === undefined) {
+      return;
+    }
+    if (this.probingParts()) {
+      return;
+    }
+    // 领取当前播放意图代号：探测等待期间若用户点「全部播放/随机播放」或选分 P，
+    // 代号推进，本次探测返回后直接丢弃，不再开面板或回退播放覆盖新操作。
+    const intent = this.playIntent.next();
+    const songs = this.songs;
+    if (!shouldOpenBiliPartsPicker(song)) {
+      PlayerManager.playPlaylist(songs, index);
+      Router.push(Router.NOW_PLAYING);
+      return;
+    }
+    this.sniffingToken = intent;
+    try {
+      const info = await BiliApi.getVideoInfo(song.audioId);
+      if (!this.playIntent.isCurrent(intent)) {
+        return;
+      }
+      if (info.pages.length > 1) {
+        const partSongs = buildBiliPartSongs(info, song.effectiveCoverUrl);
+        if (partSongs.length > 1) {
+          this.partsTitle = info.title.length > 0 ? info.title : song.displayName;
+          this.partsPagesJson = encodeBiliPartRows(info.pages);
+          this.partsSongs = partSongs;
+          this.partsSheetOpen = true;
+          return;
+        }
+      }
+    } catch (_error) {
+      // wbi/view 失败（风控/弱网）退回原播放路径，不阻断点歌。
+    } finally {
+      // 只有仍持有当前探测锁时才释放：旧探测的 finally 不能清掉新探测的锁。
+      if (this.sniffingToken === intent) {
+        this.sniffingToken = 0;
+      }
+    }
+    if (!this.playIntent.isCurrent(intent)) {
+      return;
+    }
+    if (songs[index] !== undefined) {
+      PlayerManager.playPlaylist(songs, index);
+      Router.push(Router.NOW_PLAYING);
+    }
+  }
+
+  private playPickedPart(index: number): void {
+    this.partsSheetOpen = false;
+    if (index < 0 || index >= this.partsSongs.length) {
+      return;
+    }
+    this.playIntent.next();
+    PlayerManager.playPlaylist(this.partsSongs, index);
+    Router.push(Router.NOW_PLAYING);
+  }
+
+  @Builder
+  partsSheetBuilder() {
+    BiliPartsSheetContent({
+      title: this.partsTitle,
+      pagesJson: this.partsPagesJson,
+      onPick: (index: number): void => {
+        this.playPickedPart(index);
+      }
+    })
+  }
   private async reload(): Promise<void> {
     if (this.mediaId() <= 0) {
       this.loadError = '无效的收藏夹链接';
@@ -100,7 +199,9 @@ export struct BiliFavPage {
   private appendItems(items: SongItem[]): void {
     const next: SongItem[] = this.songs.slice(0, this.songs.length);
     for (const song of items) {
-      const key = song.audioId.length > 0 ? song.audioId : song.name;
+      const sub = song.subAudioId.trim();
+      const baseKey = song.audioId.length > 0 ? song.audioId : song.name;
+      const key = sub.length > 0 ? `${baseKey}_${sub}` : baseKey;
       if (this.seenBvids.has(key)) {
         continue;
       }
@@ -110,39 +211,102 @@ export struct BiliFavPage {
     this.songs = next;
   }
 
-  private async loadMore(): Promise<void> {
-    if (!this.hasMore || this.loadingMore || this.loading) {
-      return;
+  /**
+   * Fetches and merges one next page. Caller owns loadingMore/preparingPlay
+   * serialization; failure is reported via return value + lastPageError and
+   * never flips the page into the full-screen loadError state.
+   */
+  private async loadOneMorePage(): Promise<boolean> {
+    if (!this.hasMore) {
+      return true;
     }
-    this.loadingMore = true;
     try {
       const next = await BiliApi.getFavFolderPage(this.mediaId(), this.page + 1);
       this.page += 1;
       this.hasMore = next.hasMore;
       this.appendItems(next.items.map((media) => biliFavMediaToSongItem(media)));
+      return true;
     } catch (error) {
-      const e = error as Error;
-      promptAction.openToast({ message: `加载更多失败：${e.message}` });
+      this.lastPageError = (error as Error).message;
+      return false;
     }
-    this.loadingMore = false;
   }
 
-  private playAll(shuffle: boolean): void {
+  private async loadMore(): Promise<void> {
+    if (!this.hasMore || this.loadingMore || this.loading || this.preparingPlay) {
+      return;
+    }
+    this.loadingMore = true;
+    try {
+      const ok = await this.loadOneMorePage();
+      if (!ok) {
+        promptAction.openToast({ message: `加载更多失败：${this.lastPageError}` });
+      }
+    } finally {
+      this.loadingMore = false;
+    }
+  }
+
+  /**
+   * Pre-play pagination completion: avoids starting shuffle over only the
+   * first loaded page while later pages stay missing. Bound to playIntent so
+   * leaving the page or starting another action cancels the pending play.
+   * Single-instance (playAll early-returns while preparingPlay is true).
+   */
+  private async ensureAllLoaded(intent: number): Promise<void> {
+    let waits = 0;
+    while (this.loadingMore && this.playIntent.isCurrent(intent) && waits < 40) {
+      await new Promise<void>((resolve) => {
+        setTimeout((): void => resolve(), 50);
+      });
+      waits += 1;
+    }
+    if (!this.playIntent.isCurrent(intent)) {
+      return;
+    }
+    this.preparingPlay = true;
+    try {
+      let fetched = 0;
+      while (this.hasMore && fetched < MAX_AUTO_PLAY_PAGES && this.playIntent.isCurrent(intent)) {
+        // preparingPlay already blocks loadMore(); keep loadingMore for UI spinner only.
+        const ok = await this.loadOneMorePage();
+        if (!this.playIntent.isCurrent(intent)) {
+          return;
+        }
+        if (!ok) {
+          promptAction.openToast({ message: `部分歌曲加载失败，仅播放已加载 ${this.songs.length} 首` });
+          return;
+        }
+        fetched += 1;
+      }
+    } finally {
+      this.loadingMore = false;
+      this.preparingPlay = false;
+    }
+  }
+
+  private async playAll(shuffle: boolean): Promise<void> {
+    if (this.preparingPlay) {
+      return;
+    }
     if (this.songs.length === 0) {
       promptAction.openToast({ message: '收藏夹为空' });
       return;
     }
-    const startIndex = resolvePlaylistPlaybackStartIndex(
-      this.songs.length,
-      shuffle,
-      Math.floor(Math.random() * this.songs.length)
-    );
+    // 新的播放意图：尚未返回的行点击分 P 探测立即失效（旧探测不弹面板/不覆盖播放）。
+    const intent = this.playIntent.next();
+    await this.ensureAllLoaded(intent);
+    if (!this.playIntent.isCurrent(intent)) {
+      return;
+    }
+    const songs = this.songs;
+    const startIndex = PlayerManager.resolveShuffleStartIndex(songs, shuffle);
     PlayerManager.setShuffle(shuffle);
-    PlayerManager.playPlaylist(this.songs, startIndex);
+    PlayerManager.playPlaylist(songs, startIndex);
   }
 
   private openImportDialog(): void {
-    if (this.songs.length === 0 && this.totalCount === 0) {
+    if (this.importing || this.mediaId() <= 0) {
       return;
     }
     const info = this.info;
@@ -150,37 +314,43 @@ export struct BiliFavPage {
     this.showImportDialog = true;
   }
 
-  private async confirmImport(): Promise<void> {
+  private async confirmImport(targetId: string, name: string, bind: boolean): Promise<void> {
     if (this.importing) {
       return;
     }
-    const trimmed = this.importName.trim();
-    if (trimmed.length === 0) {
-      promptAction.openToast({ message: '请输入歌单名称' });
+    const trimmed = name.trim();
+    if (targetId.length === 0 && trimmed.length === 0) {
+      this.getUIContext().getPromptAction().openToast({ message: '请输入歌单名称' });
       return;
     }
     this.importing = true;
     try {
-      const mediaItems = await BiliApi.getAllFavFolderItems(this.mediaId());
-      const songs = mediaItems.map((media) => biliFavMediaToSongItem(media));
-      if (songs.length === 0) {
-        promptAction.openToast({ message: '收藏夹没有可导入的内容' });
-      } else {
-        const playlist = await LocalPlaylistRepository.createPlaylistWithSongs(
-          trimmed,
-          songs,
-          MusicPlatform.LOCAL
-        );
-        promptAction.openToast({ message: `已导入「${playlist.name}」${playlist.songKeys.length} 首` });
-        this.showImportDialog = false;
+      const collection = await BiliApi.getAllFavFolderItemsResult(this.mediaId());
+      if (!collection.isComplete()) {
+        // 412 中止或分页失败时绝不静默导入不完整快照。
+        if (collection.riskControl) {
+          throw new Error('B 站风控限制（HTTP 412），请稍后再试或切换网络');
+        }
+        throw new Error(`收藏夹有 ${collection.missingPages} 页未拉取成功，请稍后重试`);
       }
+      const mediaItems = collection.items;
+      const songs: SongItem[] = mediaItems.map((media: BiliFavMedia): SongItem => biliFavMediaToSongItem(media));
+      const source = new PlaylistSyncSource(MusicPlatform.BILIBILI, String(this.mediaId()),
+        this.info?.title ?? this.importName, SOURCE_SYNC_MODE_APPEND);
+      const result = await importPlaylistSelection(targetId, trimmed, bind, source, songs);
+      this.getUIContext().getPromptAction().openToast({ message: bind ?
+        $r('app.string.playlist_import_bound_done', result.playlistName, result.addedCount) :
+        $r('app.string.playlist_import_done', result.playlistName, result.addedCount) });
+      this.showImportDialog = false;
+      Router.notifyReturned();
     } catch (error) {
-      const e = error as Error;
-      promptAction.openToast({ message: `导入失败：${e.message}` });
+      this.getUIContext().getPromptAction().openToast({
+        message: $r('app.string.playlist_import_failed', (error as Error).message)
+      });
+    } finally {
+      this.importing = false;
     }
-    this.importing = false;
   }
-
 
 
   /** build 里直读被跟踪成员注册依赖；颜色本身仍由 Theme 统一决策。 */
@@ -232,13 +402,13 @@ export struct BiliFavPage {
                     : `Bilibili · ${this.songs.length} 条`
                 }) {
                   HeaderPill({
-                    label: '全部播放',
+                    label: this.preparingPlay ? '正在加载全部歌曲…' : '全部播放',
                     filled: true,
-                    onTap: (): void => this.playAll(false)
+                    onTap: (): void => { void this.playAll(false); }
                   })
                   HeaderPill({
-                    label: '随机播放',
-                    onTap: (): void => this.playAll(true)
+                    label: this.preparingPlay ? '正在加载全部歌曲…' : '随机播放',
+                    onTap: (): void => { void this.playAll(true); }
                   })
                   HeaderPill({
                     label: '导入',
@@ -260,8 +430,7 @@ export struct BiliFavPage {
                     songJson: song.toJson(),
                     index: index,
                     onPlay: () => {
-                      PlayerManager.playPlaylist(this.songs, index);
-                      Router.push(Router.NOW_PLAYING);
+                      this.playSongAt(index);
                     }
                   })
                 }
@@ -307,52 +476,29 @@ export struct BiliFavPage {
         SubPageBottomFade()
 
         if (this.showImportDialog) {
-        Column() {
-          Column({ space: 12 }) {
-            Text('导入到本地歌单')
-              .fontSize(17)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(Theme.textPrimary(Theme.isDark()))
-            Text(`将全量拉取收藏夹内容并复制到新建的本地歌单（共 ${this.totalCount} 条）`)
-              .fontSize(12)
-              .fontColor(Theme.textSecondary(Theme.isDark()))
-            TextInput({ placeholder: '输入歌单名称', text: this.importName })
-              .onChange((value: string) => {
-                this.importName = value;
-              })
-            Row({ space: 12 }) {
-              Button('取消')
-                .layoutWeight(1)
-                .backgroundColor(Theme.surfaceVariant(Theme.isDark()))
-                .fontColor(Theme.textPrimary(Theme.isDark()))
-                .onClick(() => {
-                  this.showImportDialog = false;
-                })
-              Button(this.importing ? '导入中…' : '导入')
-                .layoutWeight(1)
-                .backgroundColor(Theme.primary(Theme.isDark()))
-                .onClick(() => this.confirmImport())
+          PlaylistImportDialog({
+            suggestedName: this.importName,
+            itemCount: this.totalCount,
+            importing: this.importing,
+            onCancel: (): void => { this.showImportDialog = false; },
+            onConfirm: (targetId: string, name: string, bind: boolean): void => {
+              void this.confirmImport(targetId, name, bind);
             }
-            .width('100%')
-          }
-          .width('86%')
-          .padding(20)
-          .backgroundColor(Theme.surface(Theme.isDark()))
-          .borderRadius(18)
+          })
         }
-        .width('100%')
-        .height('100%')
-        .justifyContent(FlexAlign.Center)
-        .backgroundColor(Theme.scrim(Theme.isDark()))
-        .onClick(() => {
-          this.showImportDialog = false;
-        })
-      }
     }
     .width('100%')
     .height('100%')
     // NavDestination 透明时短内容区会透视栈底 Tab 页，实色底由内容根补齐。
     .backgroundColor(this.schemeBg(Theme.isDark()))
+    .bindSheet($$this.partsSheetOpen, this.partsSheetBuilder(), {
+      detents: [SheetSize.MEDIUM, SheetSize.LARGE],
+      dragBar: true,
+      showClose: false,
+      onDisappear: () => {
+        this.partsSheetOpen = false;
+      }
+    })
     }
     .titleBar(subPageTitleBar(
       this.info !== null && this.info.title.length > 0 ? this.info.title : 'B 站收藏夹'))
@@ -360,6 +506,8 @@ export struct BiliFavPage {
     .backgroundColor(Color.Transparent)
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .onWillDisappear(() => {
+      // 离开页面即作废未返回的分 P 探测：旧请求返回后不得再弹面板或覆盖当前播放。
+      this.playIntent.next();
       Router.notifyReturned();
     })
   }

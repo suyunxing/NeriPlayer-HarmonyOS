@@ -7,6 +7,7 @@ import { NowPlayingMotion, NowPlayingRect } from '../NowPlayingMotion';
 import { PANEL_CURVE } from '../NowPlayingCurves';
 import { Theme } from '../Theme';
 import { common } from '@kit.AbilityKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { SystemBars } from '../../util/SystemBars';
 import { HdsTabs, HdsBarLayoutMode, hdsMaterial, SystemMaterialParams, HdsTabsController, HdsBarStyle } from '@kit.UIDesignKit';
 import { HdsTabsAttribute } from '@kit.UIDesignKit';
@@ -14,7 +15,7 @@ import { HdsNavigation, HdsNavigationTitleMode, ScrollEffectType, BlurStrategy }
 import { LengthMetrics } from '@kit.ArkUI';
 import { HdsLight } from '../theme/HdsLight';
 import { AccentScheme } from '../theme/AccentScheme';
-import { BP_LG } from '../../util/Breakpoint';
+import { wideLayoutFor } from '../../util/Breakpoint';
 import { MiniPlayer } from '../components/MiniPlayer';
 import { FloatingLyricBar } from '../components/FloatingLyricBar';
 import { HomePage } from './HomePage';
@@ -558,7 +559,7 @@ export struct MainShell {
     if (this.wide()) {
       return;
     }
-    const yOffset = this.shellScroller().currentOffset().yOffset;
+    const yOffset = this.shellOffsetY();
     if (!this.miniExpanded) {
       if (yDelta > 0 && yOffset > MINI_EXPAND_ON_OFFSET_VP && this.currentSongJson.length > 0) {
         this.miniExpanded = true;
@@ -610,9 +611,33 @@ export struct MainShell {
     return this.systemDark;
   }
 
-  /** lg 断点（≥840vp）改用侧边导航栏，底部不再有固定栏。 */
+  /**
+   * 是否使用侧边导航栏（宽屏形态）。仅 tablet / 2in1 且 lg 断点（≥840vp）才
+   * 切换；折叠屏手机展开后宽度能跨过 840vp，但设备类型仍是 phone，必须保留
+   * 底部悬浮页签 dock 与迷你播放条（#55：展开后播放入口和 dock 按钮消失）。
+   */
   private wide(): boolean {
-    return this.breakpoint === BP_LG;
+    return wideLayoutFor(this.breakpoint, deviceInfo.deviceType);
+  }
+
+  /**
+   * 壳层滚动器当前纵向偏移。Scroller 尚未绑定（切 Tab / 窗口形态切换的中间
+   * 帧）时 currentOffset() 可能返回 undefined，直接读 .yOffset 会抛
+   * TypeError（#55 折叠屏展开后切页实测崩溃点）；取不到时按位于顶部（0）处理。
+   */
+  private shellOffsetY(): number {
+    try {
+      const offset = this.shellScroller().currentOffset();
+      if (offset) {
+        const y = Number(offset.yOffset);
+        if (Number.isFinite(y)) {
+          return y;
+        }
+      }
+    } catch (_error) {
+      // 滚动器未绑定或读取失败一律视为顶部，不阻断切页/滚动上报。
+    }
+    return 0;
   }
 
   private paramText(param: Object): string {
@@ -1124,7 +1149,7 @@ export struct MainShell {
     this.currentTab = index;
     // 目标 Tab 滚在顶部而迷你条处于展开态：收回（堆叠是页签浏览的常态）；
     // 滚入正文的 Tab 维持展开，避免切页瞬间形变抖动。资料库读其激活窗格。
-    if (this.miniExpanded && this.shellScroller().currentOffset().yOffset < MINI_COLLAPSE_ON_OFFSET_VP) {
+    if (this.miniExpanded && this.shellOffsetY() < MINI_COLLAPSE_ON_OFFSET_VP) {
       this.miniExpanded = false;
       this.tabsController.applyMiniBarStyle(HdsBarStyle.COLLAPSE);
     }
