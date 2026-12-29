@@ -243,18 +243,17 @@ hvigorw test --mode module -p module=entry@default -p product=default -p buildMo
 
 ### 方式一：小白调试助手图形化安装（推荐）
 
-1. 前往本仓库 [Releases 页面](../../releases) 下载最新版的 `NeriPlayer-vX.Y.Z-unsigned.hap`，并校验配套 `SHA256SUMS.txt` 完整性。
+1. 前往本仓库 [Releases 页面](../../releases) 下载所选版本的 `NeriPlayer-<tag>-unsigned.hap`，并校验配套 `SHA256SUMS.txt` 完整性。
 2. 下载开源图形化安装工具 [**小白调试助手（Auto-Installer）**](https://github.com/likuai2010/auto-installer/)，支持 Windows / macOS / Linux / Android / HarmonyOS NEXT 全平台。
 3. 将下载的未签名 HAP 包载入工具，按界面引导即可完成签名与安装：支持 `.hap` / `.app` 格式、有线/无线安装与自定义证书更换，全程无需命令行操作。
 
 > 安装报错排查可参考 Release 附件 `INSTALL.md`（签名安装指南）中的常见问题小节。
 
-> [!Important]
-> Release 渠道不是严格意义上的稳定通道。版本通常在完成一批功能后手动发布， 仍可能包含未充分暴露的问题。
+> **怎么选版本？** 日常使用选[最新正式版](../../releases/latest)：`v1.6.0` 代表新功能正式发布，`v1.6.1`、`v1.6.2` 只修复问题。想尝鲜可在 [Releases](../../releases) 找 `-beta.N`（仍会加功能）或 `-rc.N`（功能已冻结，候选转正）。两者都是预发布版。以上版本号仅为示例。
 
 ### 方式二：开发者手动签名与安装
 
-1. 前往本仓库 [Releases 页面](../../releases) 下载最新版的 `NeriPlayer-vX.Y.Z-unsigned.hap`。
+1. 前往本仓库 [Releases 页面](../../releases) 下载所选版本的 `NeriPlayer-<tag>-unsigned.hap`。
 2. 校验文件配套的 `SHA256SUMS.txt` 完整性。
 3. 按照发布包内附带的 `INSTALL.md` 指南（由 Release 工作流生成并随产物上传，不入库），使用您在华为开发者联盟（AGC）申请的个人调试证书对 HAP 签名，再通过 `hdc install` 安装到设备。
 
