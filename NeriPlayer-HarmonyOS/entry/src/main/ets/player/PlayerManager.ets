@@ -21,21 +21,7 @@ import { HistoryRepository } from '../data/HistoryRepository';
 import { PlaybackStatsRepository } from '../data/PlaybackStatsRepository';
 import { PlaybackStateRepository } from '../data/PlaybackStateRepository';
 import { AppPreferences } from '../data/AppPreferences';
-import { PersistedPlaybackState, validateShufflePlan } from '../model/PersistedPlaybackState';
-import { ShuffleTasteRepository } from '../data/ShuffleTasteRepository';
-import {
-  albumKey,
-  isQuickSkip,
-  primaryArtistKey,
-  shouldRecordSkip
-} from './queue/ShuffleTaste';
-import {
-  ShuffleCandidate,
-  ShuffleRng,
-  buildWeightedShuffleOrder,
-  pickInsertSlot,
-  pickWeightedStartIndex
-} from './queue/WeightedShufflePlanner';
+import { PersistedPlaybackState } from '../model/PersistedPlaybackState';
 import { AVSessionManager, SessionControlListener } from './AVSessionManager';
 import { AutoSongMatcher, AutoMatchPlaybackEnv } from './AutoSongMatcher';
 import { BackgroundTaskRunner } from './BackgroundTaskRunner';
@@ -206,11 +192,6 @@ export class PlayerManager {
   private static listeners: PlayerListener[] = [];
   private static queue: SongItem[] = [];
   private static engine: QueueEngine = new QueueEngine();
-  // True only when the current track was drawn automatically from the planned
-  // shuffle bag (not from user pick, previous/history, future or restore).
-  private static shuffleSmartOrigin: boolean = false;
-  private static shuffleTasteLoadStarted: boolean = false;
-  private static readonly shuffleProdRng: ShuffleRng = new ShuffleRng();
   private static speed: number = 1.0;
   private static status: PlaybackStatus = PlaybackStatus.IDLE;
   private static positionMs: number = 0;
@@ -485,7 +466,6 @@ export class PlayerManager {
     }
     if (shuffleEnabled !== null && shuffleEnabled !== PlayerManager.engine.shuffle) {
       PlayerManager.engine.setShuffle(shuffleEnabled);
-      PlayerManager.shuffleSmartOrigin = false;
       PlayerManager.publishQueue();
     }
   }
@@ -646,130 +626,6 @@ export class PlayerManager {
     return PlayerManager.engine.shuffle;
   }
 
-  // --------------------------------------------------------------------------
-  // Enhanced (taste-weighted) shuffle
-  // --------------------------------------------------------------------------
-
-  private static isListenTogetherActive(): boolean {
-    const delegate = PlayerManager.listenTogetherDelegate;
-    return delegate !== null && delegate.isListenTogetherActive();
-  }
-
-  /** Enhanced shuffle runs only on local shuffle with the setting on. */
-  private static isSmartShuffleActive(): boolean {
-    return PlayerManager.engine.shuffle &&
-      SettingsRepository.getBoolean(SettingsRepository.KEY_ENHANCED_SHUFFLE, true) &&
-      !PlayerManager.isListenTogetherActive();
-  }
-
-  private static ensureShuffleTasteLoaded(): void {
-    if (!PlayerManager.shuffleTasteLoadStarted) {
-      PlayerManager.shuffleTasteLoadStarted = true;
-      ShuffleTasteRepository.load();
-    }
-  }
-
-  private static buildSmartCandidates(excludeIndex: number): ShuffleCandidate[] {
-    const candidates: ShuffleCandidate[] = [];
-    for (let i = 0; i < PlayerManager.queue.length; i++) {
-      if (i === excludeIndex) {
-        continue;
-      }
-      const song = PlayerManager.queue[i];
-      candidates.push(new ShuffleCandidate(
-        i, stableKeyOf(song), primaryArtistKey(song), albumKey(song)));
-    }
-    return candidates;
-  }
-
-  /** Generates and installs a fresh weighted cycle around the current track. */
-  private static refreshSmartShufflePlan(): void {
-    if (!PlayerManager.isSmartShuffleActive() || PlayerManager.queue.length === 0) {
-      return;
-    }
-    PlayerManager.ensureShuffleTasteLoaded();
-    const currentIndex = PlayerManager.engine.getCurrentQueueIndex();
-    const order = buildWeightedShuffleOrder(
-      PlayerManager.buildSmartCandidates(currentIndex),
-      ShuffleTasteRepository.peekState(),
-      Date.now(),
-      PlayerManager.shuffleProdRng
-    );
-    PlayerManager.engine.setShuffleOrder(order);
-  }
-
-  private static maybeRefillSmartShufflePlan(force: boolean): void {
-    if (PlayerManager.isSmartShuffleActive() &&
-      PlayerManager.queue.length > 1 &&
-      PlayerManager.engine.getFuture().length === 0 &&
-      PlayerManager.engine.getBag().length === 0 &&
-      (force || PlayerManager.engine.repeatMode === RepeatMode.ALL)) {
-      PlayerManager.refreshSmartShufflePlan();
-    }
-  }
-
-  /**
-   * Departure settlement for enhanced shuffle. Must run BEFORE currentIndex
-   * changes. Natural auto-advance (auto=true) is never negative feedback and
-   * does not double-count plays (handleCompletion records natural plays).
-   */
-  private static recordDeparture(auto: boolean): void {
-    if (!PlayerManager.isSmartShuffleActive()) {
-      return;
-    }
-    const song = PlayerManager.getCurrentSong();
-    if (song === null) {
-      return;
-    }
-    const key = stableKeyOf(song);
-    const now = Date.now();
-    if (shouldRecordSkip(PlayerManager.shuffleSmartOrigin, !auto,
-      PlayerManager.positionMs, PlayerManager.durationMs)) {
-      ShuffleTasteRepository.noteSkip(key, now);
-    } else if (!auto && !isQuickSkip(PlayerManager.positionMs, PlayerManager.durationMs)) {
-      ShuffleTasteRepository.notePlayed(key, now);
-    }
-  }
-
-  /**
-   * Initial track index for playlist "shuffle play" actions. Weighted by local
-   * freshness/skip taste when enhanced shuffle is enabled, uniform otherwise.
-   * Synchronous; returns -1 for empty lists and 0 when shuffle is disabled.
-   */
-  static resolveShuffleStartIndex(songs: SongItem[], shuffleEnabled: boolean): number {
-    if (songs.length === 0) {
-      return -1;
-    }
-    if (!shuffleEnabled) {
-      return 0;
-    }
-    PlayerManager.ensureShuffleTasteLoaded();
-    if (SettingsRepository.getBoolean(SettingsRepository.KEY_ENHANCED_SHUFFLE, true) &&
-      !PlayerManager.isListenTogetherActive()) {
-      const candidates: ShuffleCandidate[] = [];
-      for (let i = 0; i < songs.length; i++) {
-        const song = songs[i];
-        candidates.push(new ShuffleCandidate(
-          i, stableKeyOf(song), primaryArtistKey(song), albumKey(song)));
-      }
-      return pickWeightedStartIndex(
-        candidates, ShuffleTasteRepository.peekState(), Date.now(), PlayerManager.shuffleProdRng);
-    }
-    return Math.floor(Math.random() * songs.length);
-  }
-
-  /** Called after the enhanced-shuffle setting (or cleared taste) changes. */
-  static onEnhancedShuffleSettingChanged(): void {
-    PlayerManager.shuffleSmartOrigin = false;
-    if (PlayerManager.isSmartShuffleActive()) {
-      PlayerManager.refreshSmartShufflePlan();
-    } else if (PlayerManager.engine.shuffle && PlayerManager.engine.isPlannedShuffle()) {
-      // Drop the planned bag immediately and rebuild a uniform shuffle bag.
-      PlayerManager.engine.setShuffle(true);
-    }
-    PlayerManager.publishQueue();
-  }
-
   static async playPlaylist(
     songs: SongItem[],
     startIndex: number,
@@ -781,10 +637,6 @@ export class PlayerManager {
     PlayerManager.queue = songs.slice();
     PlayerManager.engine.setQueueSize(songs.length);
     PlayerManager.engine.start(startIndex, PlayerManager.engine.shuffle, PlayerManager.engine.repeatMode);
-    PlayerManager.shuffleSmartOrigin = false;
-    if (PlayerManager.isSmartShuffleActive()) {
-      PlayerManager.refreshSmartShufflePlan();
-    }
     PlayerManager.autoSkipFailures = 0;
     PlayerManager.publishQueue();
     PlayerManager.playWhenReady = true;
@@ -925,16 +777,9 @@ export class PlayerManager {
   ): Promise<void> {
     // Force (wrap/rebuild) is only legitimate under repeat-all or explicit
     // skip-after-failure, mirroring Android nextImpl(force).
-    if (PlayerManager.isSmartShuffleActive()) {
-      PlayerManager.recordDeparture(auto);
-    }
     const force = auto && PlayerManager.engine.repeatMode === RepeatMode.ALL;
-    PlayerManager.maybeRefillSmartShufflePlan(force);
-    const futureBefore = PlayerManager.engine.getFuture().length;
-    const currentBefore = PlayerManager.engine.getCurrentQueueIndex();
     const target = PlayerManager.engine.next(force);
     if (target < 0) {
-      PlayerManager.shuffleSmartOrigin = false;
       if (!auto) {
         await PlayerManager.pause(source);
       }
@@ -942,8 +787,6 @@ export class PlayerManager {
       PlayerManager.publishStatus(PlaybackStatus.COMPLETED);
       return;
     }
-    PlayerManager.shuffleSmartOrigin = PlayerManager.isSmartShuffleActive() &&
-      PlayerManager.engine.isPlannedShuffle() && futureBefore === 0 && target !== currentBefore;
     PlayerManager.playWhenReady = true;
     if (!auto) {
       PlayerManager.autoSkipFailures = 0;
@@ -957,14 +800,10 @@ export class PlayerManager {
   static async previous(
     source: ListenTogetherPlaybackCommandSource = ListenTogetherPlaybackCommandSource.LOCAL
   ): Promise<void> {
-    if (PlayerManager.engine.hasPrevious()) {
-      PlayerManager.recordDeparture(false);
-    }
     const target = PlayerManager.engine.previous();
     if (target < 0) {
       return;
     }
-    PlayerManager.shuffleSmartOrigin = false;
     PlayerManager.playWhenReady = true;
     PlayerManager.autoSkipFailures = 0;
     const command = createListenTogetherPlaybackCommand('PREVIOUS', source, Date.now());
@@ -980,12 +819,7 @@ export class PlayerManager {
     queueIndex: number,
     source: ListenTogetherPlaybackCommandSource = ListenTogetherPlaybackCommandSource.LOCAL
   ): Promise<void> {
-    if (queueIndex >= 0 && queueIndex < PlayerManager.queue.length &&
-      queueIndex !== PlayerManager.engine.getCurrentQueueIndex()) {
-      PlayerManager.recordDeparture(false);
-    }
     PlayerManager.engine.playAt(queueIndex);
-    PlayerManager.shuffleSmartOrigin = false;
     PlayerManager.playWhenReady = true;
     PlayerManager.autoSkipFailures = 0;
     const command = createListenTogetherPlaybackCommand('PLAY_FROM_QUEUE', source, Date.now());
@@ -1036,7 +870,6 @@ export class PlayerManager {
     }
     PlayerManager.positionMs = 0;
     PlayerManager.durationMs = 0;
-    PlayerManager.shuffleSmartOrigin = false;
     PlayerManager.engine.reset();
     PlayerManager.stopContinuousTask();
     PlayerManager.publishDefaults();
@@ -1097,21 +930,12 @@ export class PlayerManager {
       PlayerManager.queue.splice(existingIndex, 1);
     }
     PlayerManager.queue.push(song);
-    const smartPlanned = PlayerManager.isSmartShuffleActive() && PlayerManager.engine.shuffle;
     PlayerManager.engine.applyQueueEdit(
       existingIndex, -1, -1,
       PlayerManager.queue.length,
       PlayerManager.resolveCurrentIndexAfterEdit(currentSong),
-      !smartPlanned
+      true
     );
-    if (smartPlanned && PlayerManager.engine.isPlannedShuffle() && PlayerManager.queue.length > 0) {
-      // Insert the appended song at a random position of the remaining cycle
-      // instead of rebuilding the whole bag or parking it at the tail.
-      PlayerManager.engine.insertIntoShuffleBag(
-        PlayerManager.queue.length - 1,
-        pickInsertSlot(PlayerManager.engine.getBag().length, PlayerManager.shuffleProdRng)
-      );
-    }
     PlayerManager.publishQueue();
     PlayerManager.emitQueueUpdateCommand();
     return true;
@@ -1222,7 +1046,6 @@ export class PlayerManager {
     const clamped = Math.min(Math.max(currentIndexInQueue, 0), queue.length - 1);
     PlayerManager.engine.setQueueSize(queue.length);
     PlayerManager.engine.start(clamped, PlayerManager.engine.shuffle, PlayerManager.engine.repeatMode);
-    PlayerManager.shuffleSmartOrigin = false;
     PlayerManager.publishQueue();
     PlayerManager.persistNow();
   }
@@ -1338,10 +1161,6 @@ export class PlayerManager {
     source: ListenTogetherPlaybackCommandSource = ListenTogetherPlaybackCommandSource.LOCAL
   ): void {
     PlayerManager.engine.setShuffle(enabled);
-    PlayerManager.shuffleSmartOrigin = false;
-    if (PlayerManager.isSmartShuffleActive()) {
-      PlayerManager.refreshSmartShufflePlan();
-    }
     PlayerManager.publishQueue();
     const command = createListenTogetherPlaybackCommand('PLAYBACK_MODE', source, Date.now());
     command.repeatMode = PlayerManager.engine.repeatMode;
@@ -1388,10 +1207,6 @@ export class PlayerManager {
   ): void {
     PlayerManager.engine.setRepeatMode(mode);
     PlayerManager.engine.setShuffle(shuffle);
-    PlayerManager.shuffleSmartOrigin = false;
-    if (PlayerManager.isSmartShuffleActive()) {
-      PlayerManager.refreshSmartShufflePlan();
-    }
     // publishQueue re-publishes both mode keys, persists the session and
     // notifies listeners, so the cycle emits exactly one PLAYBACK_MODE command.
     PlayerManager.publishQueue();
@@ -1579,9 +1394,6 @@ export class PlayerManager {
    * presses play, continuing from the restored position.
    */
   private static async restoreFromDisk(): Promise<void> {
-    // Load taste weights before restoring so any plan regeneration uses them.
-    PlayerManager.shuffleTasteLoadStarted = true;
-    await ShuffleTasteRepository.load();
     const state = await PlaybackStateRepository.load();
     if (state === null) {
       return;
@@ -1614,21 +1426,12 @@ export class PlayerManager {
     // loop/shuffle reset to list-loop defaults instead of being restored.
     const keepModeState = SettingsRepository.getBoolean(
       SettingsRepository.KEY_KEEP_PLAYBACK_MODE_STATE, true);
-    // v2 persists the remaining planned bag order so cold start continues the
-    // same cycle instead of reshuffling; history/future are still not persisted.
+    // Mirrors Android applyRestoredStateSnapshot: shuffle restarts from a
+    // fresh bag around the restored track; history/future are not persisted.
     PlayerManager.engine.setQueueSize(state.songs.length);
     PlayerManager.engine.start(startQueueIndex,
       keepModeState ? state.shuffle : false,
       keepModeState ? state.repeatMode : RepeatMode.ALL);
-    PlayerManager.shuffleSmartOrigin = false;
-    if (keepModeState && state.shuffle && PlayerManager.isSmartShuffleActive()) {
-      if (state.shufflePlanned &&
-        validateShufflePlan(state.shufflePlan, state.songs.length, startQueueIndex)) {
-        PlayerManager.engine.restoreShufflePlan(state.shufflePlan);
-      } else {
-        PlayerManager.refreshSmartShufflePlan();
-      }
-    }
     PlayerManager.publishQueue();
     PlayerManager.publishPosition();
     AppStorage.setOrCreate(PlaybackConstants.KEY_SPEED, PlayerManager.speed);
@@ -2141,14 +1944,6 @@ export class PlayerManager {
   }
 
   private static async handleCompletion(): Promise<void> {
-    if (PlayerManager.isSmartShuffleActive()) {
-      // Natural completion counts as a play regardless of subsequent
-      // replay/advance/stop (or sleep-timer stop on track end).
-      const finished = PlayerManager.getCurrentSong();
-      if (finished !== null) {
-        ShuffleTasteRepository.notePlayed(stableKeyOf(finished), Date.now());
-      }
-    }
     // Sleep timer arbitration runs before repeat/advance decisions so that
     // repeat-one/all can never prevent a scheduled stop (Android parity).
     if (PlayerManager.sleepTimer.shouldStopOnTrackEnd(PlayerManager.engine.isLastInPlaylist())) {
@@ -2215,11 +2010,6 @@ export class PlayerManager {
    * Returns false (engine untouched) whenever the safe path must be taken.
    */
   private static async tryNativeAdvance(): Promise<boolean> {
-    if (PlayerManager.isSmartShuffleActive()) {
-      // Weighted plans cannot be predicted by a taste-less clone; use loadSong.
-      AvPlaylistBridge.abandon();
-      return false;
-    }
     if (!AvPlaylistBridge.isPrimed()) {
       return false;
     }
@@ -2320,8 +2110,7 @@ export class PlayerManager {
       repeatMode: PlayerManager.engine.repeatMode,
       nextIndex: nextIndex,
       listenTogetherActive: listenTogetherActive,
-      nextOfflineAvailable: localPath.length > 0,
-      enhancedShuffleActive: PlayerManager.isSmartShuffleActive()
+      nextOfflineAvailable: localPath.length > 0
     })) {
       return;
     }
@@ -2916,19 +2705,15 @@ export class PlayerManager {
       clearTimeout(PlayerManager.persistTimer);
       PlayerManager.persistTimer = -1;
     }
-    const shufflePlanned = PlayerManager.engine.shuffle && PlayerManager.engine.isPlannedShuffle();
     const state = new PersistedPlaybackState(
       PlayerManager.queue,
       PlayerManager.engine.getCurrentQueueIndex(),
       PlayerManager.positionMs,
       PlayerManager.engine.repeatMode,
       PlayerManager.engine.shuffle,
-      PlayerManager.speed,
-      shufflePlanned ? PlayerManager.engine.getBag() : [],
-      shufflePlanned
+      PlayerManager.speed
     );
     PlaybackStateRepository.save(state);
-    ShuffleTasteRepository.flush();
   }
 
   private static notify(): void {

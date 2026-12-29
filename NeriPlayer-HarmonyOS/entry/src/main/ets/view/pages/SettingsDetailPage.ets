@@ -13,7 +13,6 @@ import {
   DownloadDirectoryPickCode
 } from '../../download/DownloadDirectoryManager';
 import { PlayerManager } from '../../player/PlayerManager';
-import { ShuffleTasteRepository } from '../../data/ShuffleTasteRepository';
 import { PlaybackCacheManager } from '../../player/PlaybackCacheManager';
 import { LyricDispatcher } from '../../lyrics/LyricDispatcher';
 import { DiagnosticsStore } from '../../app/diagnostics/DiagnosticsStore';
@@ -135,7 +134,6 @@ export struct SettingsDetailPage {
   @StorageProp('np.playback_fade_out_ms') playbackFadeOutMs: number = 500;
   @StorageProp('np.autoplay_on_launch') autoplayOnLaunch: boolean = false;
   @StorageProp('np.keep_playback_mode_state') keepPlaybackMode: boolean = true;
-  @StorageProp('np.enhanced_shuffle') enhancedShuffle: boolean = true;
   @StorageProp('np.nowplaying_bg_style') nowplayingBgStyle: string = 'blur';
   @StorageProp('np.keep_screen_on') keepScreenOn: boolean = false;
   @StorageProp('np.dynamic_color') dynamicColor: boolean = true;
@@ -568,27 +566,6 @@ export struct SettingsDetailPage {
         action: () => {
           DownloadDirectoryManager.resetToDefault();
           promptAction.openToast({ message: '已恢复默认下载目录' });
-        }
-      }
-    });
-  }
-
-  private confirmClearShuffleTaste(): void {
-    this.getUIContext().showAlertDialog({
-      title: '清除随机偏好',
-      message: '将清空本地随机播放的久未播放与跳过记录，并重排当前随机周期。确定清除吗？',
-      primaryButton: {
-        value: '取消',
-        action: () => {
-        }
-      },
-      secondaryButton: {
-        value: '清除',
-        action: () => {
-          ShuffleTasteRepository.clear().then(() => {
-            PlayerManager.onEnhancedShuffleSettingChanged();
-            promptAction.openToast({ message: '已清除随机偏好' });
-          });
         }
       }
     });
@@ -1642,24 +1619,6 @@ export struct SettingsDetailPage {
               icon: '🔀',
               value: this.shuffle,
               onChange: (on: boolean) => PlayerManager.setShuffle(on)
-            })
-
-            ToggleRow({
-              title: '增强随机播放',
-              subtitle: '按久未播放加权并冷却；打散同歌手/专辑，快速切走的随机曲会降权',
-              icon: '🔀',
-              value: this.enhancedShuffle,
-              onChange: (on: boolean) => {
-                SettingsRepository.setBoolean(SettingsRepository.KEY_ENHANCED_SHUFFLE, on);
-                PlayerManager.onEnhancedShuffleSettingChanged();
-              }
-            })
-
-            SettingRow({
-              title: '清除随机偏好',
-              subtitle: '清空久未播放与快速切歌记录，重置随机权重',
-              icon: '🧹',
-              onTap: () => this.confirmClearShuffleTaste()
             })
 
             ToggleRow({

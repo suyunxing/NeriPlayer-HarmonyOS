@@ -103,8 +103,6 @@ export class SettingsRepository {
   // Android keep_playback_mode_state (default true): restore loop/shuffle
   // across launches; off resets to list-loop each start (backlog §2.2).
   static readonly KEY_KEEP_PLAYBACK_MODE_STATE: string = 'np.keep_playback_mode_state';
-  // Enhanced (taste-weighted) shuffle layered on the shuffle toggle; default on.
-  static readonly KEY_ENHANCED_SHUFFLE: string = 'np.enhanced_shuffle';
   // NowPlaying backdrop style: 'blur' (blurred cover), 'solid', 'gradient'
   // (flowing cover-color gradient).
   static readonly KEY_NOWPLAYING_BG_STYLE: string = 'np.nowplaying_bg_style';
@@ -228,7 +226,6 @@ export class SettingsRepository {
     [SettingsRepository.KEY_PLAYBACK_FADE_OUT_MS, 500],
     [SettingsRepository.KEY_AUTOPLAY_ON_LAUNCH, false],
     [SettingsRepository.KEY_KEEP_PLAYBACK_MODE_STATE, true],
-    [SettingsRepository.KEY_ENHANCED_SHUFFLE, true],
     [SettingsRepository.KEY_NOWPLAYING_BG_STYLE, 'blur'],
     [SettingsRepository.KEY_NOW_PLAYING_CONTROL_SIZE, 1],
     [SettingsRepository.KEY_LYRIC_CONTROL_SIZE, 1],
