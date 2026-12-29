@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0
 
 import { SongItem } from '../../model/SongItem';
+import { MusicPlatform } from '../../model/MusicPlatform';
 
 /**
  * Tuning constants for enhanced (taste-weighted) shuffle. Kept in one place
@@ -156,9 +157,7 @@ export enum DepartureTasteOutcome {
  * Classifies a departure into the taste table. trackStarted is false while the
  * selected track has not begun its own transition yet (e.g. a second skip
  * while the previous track is still fading out): positionMs/durationMs still
- * describe the previous track, so the pending track is evaluated at zero
- * progress and can only land in the quick-skip branch, never be counted as
- * played.
+ * describe the previous track. A selection that never played is not feedback.
  */
 export function resolveDepartureTasteOutcome(
   originAuto: boolean,
@@ -167,11 +166,13 @@ export function resolveDepartureTasteOutcome(
   durationMs: number,
   trackStarted: boolean = true
 ): DepartureTasteOutcome {
-  const effectivePositionMs = trackStarted ? positionMs : 0;
-  if (shouldRecordSkip(originAuto, manual, effectivePositionMs, durationMs)) {
+  if (!trackStarted) {
+    return DepartureTasteOutcome.NONE;
+  }
+  if (shouldRecordSkip(originAuto, manual, positionMs, durationMs)) {
     return DepartureTasteOutcome.SKIP;
   }
-  if (manual && !isQuickSkip(effectivePositionMs, durationMs)) {
+  if (manual && !isQuickSkip(positionMs, durationMs)) {
     return DepartureTasteOutcome.PLAYED;
   }
   return DepartureTasteOutcome.NONE;
@@ -210,7 +211,12 @@ export function albumKey(song: SongItem): string {
     return `#${song.albumId}`;
   }
   const name = song.album.trim().toLowerCase();
-  return name.length > 0 ? name : '';
+  // The adapter uses the platform name as a display placeholder. Treating it
+  // as a real album makes every swap fail even for unrelated uploaders.
+  if (name === 'bilibili' && (song.platform === MusicPlatform.BILIBILI || song.channelId === 'bilibili')) {
+    return '';
+  }
+  return name;
 }
 
 function isValidNonNegativeNumber(value: Object | undefined): boolean {

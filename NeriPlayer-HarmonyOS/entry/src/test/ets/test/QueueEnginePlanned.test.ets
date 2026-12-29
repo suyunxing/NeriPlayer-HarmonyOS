@@ -214,6 +214,33 @@ export default function queueEnginePlannedTest(): void {
       expect(engine.getBag().length).assertEqual(0);
     });
 
+    it('replanningReservesNextUpAndRepeatedRollbackWithoutDroppingEither', 0, () => {
+      const engine = engineWith(4, 0);
+      engine.restoreShufflePlan([3, 2], [1, 0, 1]);
+      engine.setShuffleOrder([1, 2, 3]);
+      expectList(engine.getBag(), [3, 2]);
+      expectList(engine.getFuture(), [1, 0, 1]);
+      const played: number[] = [];
+      for (let i = 0; i < 5; i++) {
+        played.push(engine.next(false));
+      }
+      expectList(played, [1, 0, 1, 2, 3]);
+    });
+
+    it('dragRemapsPlannedSongAndFutureWithoutLosingTheirSlots', 0, () => {
+      const engine = engineWith(4, 0);
+      engine.restoreShufflePlan([3, 2], [1]);
+      engine.applyQueueEdit(2, 1, -1, 4, 0, false);
+      expectList(engine.getBag(), [3, 1]);
+      expectList(engine.getFuture(), [2]);
+      engine.applyQueueEdit(2, 3, -1, 4, 0, false);
+      expectList(engine.getBag(), [2, 1]);
+      expectList(engine.getFuture(), [3]);
+      expect(engine.next(false)).assertEqual(3);
+      expect(engine.next(false)).assertEqual(1);
+      expect(engine.next(false)).assertEqual(2);
+    });
+
     it('previousRemovesRevisitedTrackFromPlannedBag', 0, () => {
       const engine = engineWith(3, 0);
       engine.setShuffleOrder([1, 2]); // internal bag [2, 1]

@@ -227,6 +227,8 @@ export class PlayerManager {
   // previous track's progress.
   private static trackSelectionToken: number = 0;
   private static progressTrackToken: number = 0;
+  // Transition setup alone does not mean the selected source ever played.
+  private static startedTrackToken: number = -1;
   private static shuffleTasteLoadStarted: boolean = false;
   private static readonly shuffleProdRng: ShuffleRng = new ShuffleRng();
   private static speed: number = 1.0;
@@ -695,8 +697,9 @@ export class PlayerManager {
 
   private static buildSmartCandidates(excludeIndex: number): ShuffleCandidate[] {
     const candidates: ShuffleCandidate[] = [];
+    const reserved = new Set<number>(PlayerManager.engine.getFuture());
     for (let i = 0; i < PlayerManager.queue.length; i++) {
-      if (i === excludeIndex) {
+      if (i === excludeIndex || reserved.has(i)) {
         continue;
       }
       const song = PlayerManager.queue[i];
@@ -747,10 +750,9 @@ export class PlayerManager {
     }
     const key = stableKeyOf(song);
     const now = Date.now();
-    // A track selected but still waiting for the previous track's fade-out has
-    // not started: its position/duration still belong to the old track, so
-    // this departure must be judged as zero progress.
-    const trackStarted = PlayerManager.progressTrackToken === PlayerManager.trackSelectionToken;
+    // During fade-out or source resolution, neither stale progress nor a
+    // zero-position placeholder is a signal about the incoming song.
+    const trackStarted = PlayerManager.startedTrackToken === PlayerManager.trackSelectionToken;
     const outcome = resolveDepartureTasteOutcome(
       PlayerManager.shuffleSmartOrigin,
       !auto,
@@ -880,8 +882,9 @@ export class PlayerManager {
     command.positionMs = Math.max(0, PlayerManager.positionMs);
     PlayerManager.emitPlaybackCommand(command);
     const player = PlayerManager.player;
-    if (player !== null &&
+    if (player !== null && PlayerManager.progressTrackToken === PlayerManager.trackSelectionToken &&
       (PlayerManager.status === PlaybackStatus.PAUSED || PlayerManager.volumeFader.isFadingOut())) {
+      const selection = PlayerManager.trackSelectionToken;
       // Resume, or reverse a fade-out pause that has not landed yet. The
       // generation bumps also abort a track-switch fade, so play() keeps the
       // current song instead of letting its load chain reset it.
@@ -896,6 +899,10 @@ export class PlayerManager {
       PlayerManager.volumeFader.snapTo(fadeInMs > 0 ? 0 : PlayerManager.getTargetVolume());
       try {
         await player.play();
+        if (selection !== PlayerManager.trackSelectionToken) {
+          return;
+        }
+        PlayerManager.startedTrackToken = selection;
         if (fadeInMs > 0) {
           PlayerManager.volumeFader.fadeTo(PlayerManager.getTargetVolume(), fadeInMs);
         }
@@ -1243,15 +1250,17 @@ export class PlayerManager {
       return;
     }
     PlayerManager.engine.applyQueueEdit(
-      index, -1, -1, size,
+      index, -1, -1, PlayerManager.queue.length,
       QueueEngine.currentIndexAfterRemoval(size, PlayerManager.engine.getCurrentQueueIndex(), index),
       false
     );
+    if (wasCurrent) {
+      PlayerManager.trackSelectionToken += 1;
+      PlayerManager.shuffleSmartOrigin = false;
+    }
     PlayerManager.publishQueue();
     if (wasCurrent) {
-      // 补位曲成为新的当前曲：走一次正常装载（保持 playWhenReady，暂停态
-      // 移除则装载后停在暂停）。
-      PlayerManager.trackSelectionToken += 1;
+      // 补位曲按队列位置选出，并非增强随机抽取。
       await PlayerManager.loadSong();
     }
     PlayerManager.emitQueueUpdateCommand(wasCurrent ? continuePlayback : null);
@@ -1705,6 +1714,7 @@ export class PlayerManager {
     PlayerManager.engine.start(startQueueIndex,
       keepModeState ? state.shuffle : false,
       keepModeState ? state.repeatMode : RepeatMode.ALL);
+    PlayerManager.trackSelectionToken += 1;
     PlayerManager.progressTrackToken = PlayerManager.trackSelectionToken;
     PlayerManager.shuffleSmartOrigin = false;
     if (keepModeState && state.shuffle && PlayerManager.isSmartShuffleActive()) {
@@ -1915,6 +1925,10 @@ export class PlayerManager {
         return;
       }
       await player.play();
+      if (generation !== PlayerManager.loadGeneration) {
+        return;
+      }
+      PlayerManager.startedTrackToken = PlayerManager.trackSelectionToken;
       if (fadeInMs > 0) {
         PlayerManager.volumeFader.fadeTo(PlayerManager.getTargetVolume(), fadeInMs);
       }
@@ -2217,6 +2231,12 @@ export class PlayerManager {
         PlayerManager.stopContinuousTask();
         break;
       case 'completed':
+        // The outgoing source may finish during a manual switch. It must not
+        // credit or auto-advance the already selected replacement.
+        if (PlayerManager.progressTrackToken !== PlayerManager.trackSelectionToken ||
+          PlayerManager.status === PlaybackStatus.LOADING) {
+          return;
+        }
         PlayerManager.flushPlaybackStatsAsync();
         PlayerManager.handleCompletion();
         break;
@@ -2229,7 +2249,8 @@ export class PlayerManager {
   }
 
   private static async handleCompletion(): Promise<void> {
-    if (PlayerManager.isSmartShuffleActive()) {
+    if (PlayerManager.isSmartShuffleActive() &&
+      PlayerManager.startedTrackToken === PlayerManager.trackSelectionToken) {
       // Natural completion counts as a play regardless of subsequent
       // replay/advance/stop (or sleep-timer stop on track end).
       const finished = PlayerManager.getCurrentSong();
@@ -2364,7 +2385,12 @@ export class PlayerManager {
         Logger.debug(`native advance setSpeed failed: ${e.message}`);
       }
       try {
+        const selection = PlayerManager.trackSelectionToken;
         await player.play();
+        if (selection !== PlayerManager.trackSelectionToken) {
+          return true;
+        }
+        PlayerManager.startedTrackToken = selection;
         PlayerManager.publishStatus(PlaybackStatus.PLAYING);
       } catch (error) {
         const e = error as Error;
@@ -2427,6 +2453,9 @@ export class PlayerManager {
   }
 
   private static onTimeUpdate(timeMs: number): void {
+    if (PlayerManager.status === PlaybackStatus.LOADING) {
+      return;
+    }
     if (PlayerManager.status === PlaybackStatus.PLAYING) {
       const delta = Math.max(0, timeMs - PlayerManager.lastTimeMs);
       PlayerManager.listenedMs += delta;
@@ -3013,7 +3042,7 @@ export class PlayerManager {
     const state = new PersistedPlaybackState(
       PlayerManager.queue,
       currentIndex,
-      PlayerManager.positionMs,
+      PlayerManager.progressTrackToken === PlayerManager.trackSelectionToken ? PlayerManager.positionMs : 0,
       PlayerManager.engine.repeatMode,
       PlayerManager.engine.shuffle,
       PlayerManager.speed,

@@ -1,5 +1,6 @@
 import { describe, it, expect } from '@ohos/hypium';
 import { SongItem } from '../../../main/ets/model/SongItem';
+import { MusicPlatform } from '../../../main/ets/model/MusicPlatform';
 import {
   ShuffleTasteEntry,
   ShuffleTasteState,
@@ -141,7 +142,9 @@ export default function shuffleTasteTest(): void {
       // Second skip while the previous track is still fading out: the selected
       // track has not started, so stale 90s progress cannot count as played.
       expect(resolveDepartureTasteOutcome(true, true, 90000, 200000, false))
-        .assertEqual(DepartureTasteOutcome.SKIP);
+        .assertEqual(DepartureTasteOutcome.NONE);
+      expect(resolveDepartureTasteOutcome(true, true, 0, 0, false))
+        .assertEqual(DepartureTasteOutcome.NONE);
       expect(resolveDepartureTasteOutcome(false, true, 90000, 200000, false))
         .assertEqual(DepartureTasteOutcome.NONE);
       expect(resolveDepartureTasteOutcome(true, true, 90000, 200000, true))
@@ -152,6 +155,17 @@ export default function shuffleTasteTest(): void {
         .assertEqual(DepartureTasteOutcome.NONE);
       expect(resolveDepartureTasteOutcome(false, true, 90000, 200000, true))
         .assertEqual(DepartureTasteOutcome.PLAYED);
+    });
+
+    it('biliDisplayPlaceholderDoesNotBlockUploaderSpacing', 0, () => {
+      const song = new SongItem(1, 'video', 'UP', 'Bilibili', 0);
+      expect(albumKey(song)).assertEqual('bilibili');
+      song.platform = MusicPlatform.BILIBILI;
+      expect(albumKey(song)).assertEqual('');
+      song.album = 'Real album';
+      expect(albumKey(song)).assertEqual('real album');
+      song.albumId = 12;
+      expect(albumKey(song)).assertEqual('#12');
     });
 
     it('artistAndAlbumGroupKeysNormalize', 0, () => {

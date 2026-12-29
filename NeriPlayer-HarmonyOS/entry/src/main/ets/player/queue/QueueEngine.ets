@@ -140,7 +140,8 @@ export class QueueEngine {
    */
   setShuffleOrder(order: number[]): void {
     const clean: number[] = [];
-    const seen: Set<number> = new Set<number>();
+    // Explicit next-up and rollback entries already have a place in playback.
+    const seen: Set<number> = new Set<number>(this.future);
     for (const value of order) {
       if (!Number.isInteger(value) || value < 0 || value >= this.queueSize ||
         value === this.currentIndex || seen.has(value)) {
@@ -347,7 +348,9 @@ export class QueueEngine {
       }
       this.currentIndex = this.history[this.history.length - 1];
       this.history.splice(this.history.length - 1, 1);
-      QueueEngine.removeAll(this.bag, this.currentIndex);
+      if (this.plannedShuffle) {
+        QueueEngine.removeAll(this.bag, this.currentIndex);
+      }
       return this.currentIndex;
     }
     if (this.currentIndex > 0) {
@@ -467,6 +470,16 @@ export class QueueEngine {
       this.history = [];
       this.future = [];
       this.rebuildShuffleBag(this.currentIndex);
+      return;
+    }
+    if (this.plannedShuffle && existingIndex >= 0 && insertIndex >= 0 && newSongIndex < 0) {
+      // A drag is a permutation, not a removal. Preserve the moved song's
+      // place in the plan or replay stacks, including repeated visits.
+      const remap = (index: number): number =>
+        QueueEngine.currentIndexAfterMove(newQueueSize, index, existingIndex, insertIndex);
+      this.bag = this.bag.map(remap);
+      this.history = this.history.map(remap);
+      this.future = this.future.map(remap);
       return;
     }
     const remapped = QueueEngine.remapForInsertNext(this.bag, this.history, this.future,

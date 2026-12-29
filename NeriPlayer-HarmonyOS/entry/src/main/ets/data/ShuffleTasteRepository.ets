@@ -196,6 +196,7 @@ export class ShuffleTasteRepository {
         ShuffleTasteRepository.state = pruned;
         const json = serializeTasteState(pruned);
         const targetRev = ShuffleTasteRepository.revision;
+        const clearGen = ShuffleTasteRepository.clearGeneration;
         const key = ShuffleTasteRepository.KEY;
         const bakKey = key + ShuffleTasteRepository.BAK_SUFFIX;
         // A pending clear keeps clearing the backup on every retry: if the
@@ -217,7 +218,10 @@ export class ShuffleTasteRepository {
         if (!(await AppPreferences.putStringVerified(key, json))) {
           return false;
         }
-        ShuffleTasteRepository.clearBackupPending = false;
+        // A newer clear may have been queued while this snapshot was writing.
+        if (clearBackupNow && clearGen === ShuffleTasteRepository.clearGeneration) {
+          ShuffleTasteRepository.clearBackupPending = false;
+        }
         ShuffleTasteRepository.persistedRevision = targetRev;
         return true;
       }

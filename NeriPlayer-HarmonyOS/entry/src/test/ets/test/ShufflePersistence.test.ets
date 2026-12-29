@@ -293,6 +293,44 @@ export default function shufflePersistenceTest(): void {
       expect(restored.next(false)).assertEqual(engine.next(false));
     });
 
+    it('olderWriteCannotAcknowledgeNewerClearDuringFailedPrimaryWrite', 0, async () => {
+      const values = new Map<string, string>();
+      const mocks = new MockKit();
+      let writes = 0;
+      let second: Promise<boolean> | null = null;
+      mocks.mockProperty(AppPreferences, 'getString',
+        async (key: string, fallback: string): Promise<string> => values.get(key) ?? fallback);
+      mocks.mockProperty(AppPreferences, 'putStringVerified',
+        async (key: string, value: string): Promise<boolean> => {
+          if (key === 'shuffle_taste') {
+            writes++;
+            if (writes === 1) {
+              second = ShuffleTasteRepository.clear();
+            } else if (writes === 2) {
+              return false;
+            }
+          }
+          values.set(key, value);
+          return true;
+        });
+      try {
+        const first = ShuffleTasteRepository.clear();
+        ShuffleTasteRepository.notePlayed('beforeSecondClear', Date.now());
+        expect(await first).assertTrue();
+        expect(await second).assertFalse();
+        expect((values.get('shuffle_taste') ?? '').includes('beforeSecondClear')).assertTrue();
+        ShuffleTasteRepository.flush();
+        for (let i = 0; i < 50 && writes < 3; i++) {
+          await new Promise<void>((resolve: () => void) => setTimeout(resolve, 10));
+        }
+        expect(writes).assertEqual(3);
+        expect(values.get('shuffle_taste.bak') ?? 'missing').assertEqual('');
+        expect((values.get('shuffle_taste') ?? '').includes('beforeSecondClear')).assertFalse();
+      } finally {
+        mocks.clearAll();
+      }
+    });
+
     it('clearKeepsBackupClearedWhenRetriedByFlush', 0, async () => {
       const values = new Map<string, string>();
       const oldPayload = '{"version":1,"entries":{"oldSong":{"lastPlayedAt":1,"skipPoints":0,"skipUpdatedAt":0}}}';

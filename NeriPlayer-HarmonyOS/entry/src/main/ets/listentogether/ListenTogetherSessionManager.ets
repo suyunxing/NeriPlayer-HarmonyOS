@@ -350,7 +350,11 @@ export class ListenTogetherSessionManager implements ListenTogetherPlaybackDeleg
     this.reconnectEnabled = false;
     this.stopTimers();
     PlayerManager.removeCommandListener(this);
+    const wasInRoom = this.isListenTogetherActive();
     PlayerManager.setListenTogetherDelegate(null);
+    if (wasInRoom) {
+      PlayerManager.onListenTogetherRoomStateChanged();
+    }
     this.started = false;
     await this.webSocketClient.disconnect();
     this.forwardedRequestDeduper.clear();
@@ -371,7 +375,6 @@ export class ListenTogetherSessionManager implements ListenTogetherPlaybackDeleg
     this.reconnectAttempt = 0;
     PlayerManager.clearListenTogetherSafetyPause();
     PlayerManager.resetListenTogetherSyncPlaybackRate();
-    PlayerManager.onListenTogetherRoomStateChanged();
     this.roomState = null;
     this.acceptedVersion = -1;
     this.sessionState.connectionState = ListenTogetherConnectionState.DISCONNECTED;
@@ -2256,6 +2259,7 @@ export class ListenTogetherSessionManager implements ListenTogetherPlaybackDeleg
   }
 
   private closeRoomLocally(reason: string | null): void {
+    const wasInRoom = this.isListenTogetherActive();
     this.operationGate.begin();
     this.reconnectEnabled = false;
     this.clearCoalescedLocalControlEvents('room_closed');
@@ -2295,7 +2299,9 @@ export class ListenTogetherSessionManager implements ListenTogetherPlaybackDeleg
     this.clockOffset.reset();
     PlayerManager.clearListenTogetherSafetyPause();
     PlayerManager.resetListenTogetherSyncPlaybackRate();
-    PlayerManager.onListenTogetherRoomStateChanged();
+    if (wasInRoom) {
+      PlayerManager.onListenTogetherRoomStateChanged();
+    }
     // Upstream #359: "controller_left" is a normal closure — the notice keeps
     // it, but it must not linger as a session error.
     const closureReason = normalizeListenTogetherRoomClosureReason(reason);

@@ -7,6 +7,7 @@ import { BiliVideoInfo, BiliVideoPage } from '../../../main/ets/network/BiliApi'
 import {
   bilibiliCidOf,
   BiliPlayIntentGuard,
+  prefetchBiliPlayback,
   buildBiliPartSong,
   buildBiliPartSongs,
   decodeBiliPartRows,
@@ -125,6 +126,37 @@ export default function biliPartSupportTest(): void {
       const noId = biliSong('', 'Bilibili');
       noId.audioId = '';
       expect(shouldOpenBiliPartsPicker(noId)).assertFalse();
+    });
+
+    it('prefetchStopsOnRepeatedPagesAndIgnoresSupersededIntent', 0, async () => {
+      const guard = new BiliPlayIntentGuard();
+      let calls = 0;
+      const partial = await prefetchBiliPlayback(guard, guard.next(), () => true, () => 30,
+        async (): Promise<boolean> => { calls++; return true; });
+      expect(partial).assertFalse();
+      expect(calls).assertEqual(2);
+      const token = guard.next();
+      const cancelled = await prefetchBiliPlayback(guard, token, () => true, () => calls,
+        async (): Promise<boolean> => { calls++; guard.next(); return true; });
+      expect(cancelled).assertFalse();
+      expect(guard.isCurrent(token)).assertFalse();
+      expect(calls).assertEqual(3);
+    });
+
+    it('prefetchAllowsOneFilteredPageAndReportsLimitOrFailure', 0, async () => {
+      const guard = new BiliPlayIntentGuard();
+      let calls = 0;
+      const ok = await prefetchBiliPlayback(guard, guard.next(), () => calls < 3, () => Math.floor(calls / 2),
+        async (): Promise<boolean> => { calls++; return true; });
+      expect(ok).assertTrue();
+      expect(calls).assertEqual(3);
+      const capped = await prefetchBiliPlayback(guard, guard.next(), () => true, () => calls,
+        async (): Promise<boolean> => { calls++; return true; });
+      expect(capped).assertFalse();
+      expect(calls).assertEqual(53);
+      const failed = await prefetchBiliPlayback(guard, guard.next(), () => true, () => calls,
+        async (): Promise<boolean> => false);
+      expect(failed).assertFalse();
     });
 
     it('playIntentGuardInvalidatesStaleProbe', 0, () => {

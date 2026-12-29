@@ -17,6 +17,7 @@ import { Theme } from '../Theme';
 import { AccentScheme } from '../theme/AccentScheme';
 import {
   BiliPlayIntentGuard,
+  prefetchBiliPlayback,
   buildBiliPartSongs,
   encodeBiliPartRows,
   shouldOpenBiliPartsPicker
@@ -30,9 +31,6 @@ import { HeaderPill } from '../components/PlaylistHeader';
 import { coverThumbnailUrl } from '../../util/CoverUrls';
 import { HdsNavDestination } from '@kit.UIDesignKit';
 import { subPageTitleBar, SubPageBottomFade, SUB_TITLEBAR_SPACE_VP, SUB_BOTTOM_CLEARANCE_VP } from '../components/HdsSubPage';
-
-/** Upper bound on pages pre-fetched before playback to guard bad continuations. */
-const MAX_AUTO_PLAY_PAGES: number = 50;
 
 /**
  * Bilibili uploader space (x/space/wbi/acc/info + arc/search +
@@ -231,26 +229,24 @@ export struct BiliUploaderPage {
 
   /** Pre-play video pagination completion bound to the play intent token. */
   private async ensureAllLoaded(intent: number): Promise<void> {
-    if (!this.playIntent.isCurrent(intent)) {
-      return;
-    }
     this.preparingPlay = true;
     try {
-      let fetched = 0;
-      while (this.videosHasMore && fetched < MAX_AUTO_PLAY_PAGES && this.playIntent.isCurrent(intent)) {
-        const ok = await this.requestNextVideoPage();
-        if (!this.playIntent.isCurrent(intent)) {
-          return;
-        }
-        if (!ok) {
-          promptAction.openToast({ message: `部分歌曲加载失败，仅播放已加载 ${this.songs.length} 首` });
-          return;
-        }
-        fetched += 1;
+      const complete = await prefetchBiliPlayback(this.playIntent, intent,
+        () => this.videosHasMore, () => this.songs.length, () => this.requestNextVideoPage());
+      if (!complete && this.playIntent.isCurrent(intent)) {
+        promptAction.openToast({ message: `未能加载全部歌曲，仅播放已加载 ${this.songs.length} 首` });
       }
     } finally {
-      this.preparingPlay = false;
+      // A cancelled request can finish after the next intent has acquired the lock.
+      if (this.playIntent.isCurrent(intent)) {
+        this.preparingPlay = false;
+      }
     }
+  }
+
+  private nextPlayIntent(): number {
+    this.preparingPlay = false;
+    return this.playIntent.next();
   }
 
   private async loadMoreContents(): Promise<void> {
@@ -279,7 +275,7 @@ export struct BiliUploaderPage {
       return;
     }
     // 新的播放意图：尚未返回的行点击分 P 探测立即失效（旧探测不弹面板/不覆盖播放）。
-    const intent = this.playIntent.next();
+    const intent = this.nextPlayIntent();
     await this.ensureAllLoaded(intent);
     if (!this.playIntent.isCurrent(intent)) {
       return;
@@ -294,7 +290,7 @@ export struct BiliUploaderPage {
   private openContent(content: BiliUploaderContent): void {
     // 打开合集/系列页是压栈隐藏而非销毁；先作废在途的播放预取意图，避免旧
     // playAll() 分页完成后在合集页上启动投稿播放覆盖用户当前操作。
-    this.playIntent.next();
+    this.nextPlayIntent();
     Router.push(Router.BILI_COLLECTION, JSON.stringify({
       kind: content.kind === BiliUploaderContentKind.SERIES ? 'series' : 'collection',
       id: content.id,
@@ -319,7 +315,7 @@ export struct BiliUploaderPage {
     }
     // 领取当前播放意图代号：探测等待期间若用户点「全部播放/随机播放」或选分 P，
     // 代号推进，本次探测返回后直接丢弃，不再开面板或回退播放覆盖新操作。
-    const intent = this.playIntent.next();
+    const intent = this.nextPlayIntent();
     const songs = this.songs;
     if (!shouldOpenBiliPartsPicker(song)) {
       PlayerManager.playPlaylist(songs, index);
@@ -364,7 +360,7 @@ export struct BiliUploaderPage {
     if (index < 0 || index >= this.partsSongs.length) {
       return;
     }
-    this.playIntent.next();
+    this.nextPlayIntent();
     PlayerManager.playPlaylist(this.partsSongs, index);
     Router.push(Router.NOW_PLAYING);
   }
@@ -402,7 +398,10 @@ export struct BiliUploaderPage {
       .borderRadius(17)
       .clickEffect({ level: ClickEffectLevel.LIGHT })
       .onClick(() => {
-        this.tab = index;
+        if (this.tab !== index) {
+          this.nextPlayIntent();
+          this.tab = index;
+        }
       })
   }
 
@@ -666,9 +665,12 @@ export struct BiliUploaderPage {
     .bindToScrollable([this.scroller])
     .backgroundColor(Color.Transparent)
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+    .onWillHide(() => {
+      this.nextPlayIntent();
+    })
     .onWillDisappear(() => {
       // 离开页面即作废未返回的分 P 探测：旧请求返回后不得再弹面板或覆盖当前播放。
-      this.playIntent.next();
+      this.nextPlayIntent();
       Router.notifyReturned();
     })
   }
