@@ -900,7 +900,7 @@ export class BiliApi {
     const url = await BiliApi.getWbiSignedUrl(
       `${Constants.BILI_BASE}/x/polymer/web-space/seasons_archives_list`, params);
     const data = await BiliApi.requireSuccessfulData(url, 'collection archives');
-    return parseBiliCollectionArchivePage(data, seasonId, mid);
+    return parseBiliCollectionArchivePage(data, seasonId, mid, resolvedPage, resolvedPageSize);
   }
 
   /** x/series/archives: one page of a series' (系列) videos, newest first. */

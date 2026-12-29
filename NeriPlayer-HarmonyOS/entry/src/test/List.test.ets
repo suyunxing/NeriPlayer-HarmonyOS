@@ -131,6 +131,10 @@ import multiSourcePlaylistTest from './ets/test/MultiSourcePlaylist.test';
 import sourceSyncCoordinatorTest from './ets/test/SourceSyncCoordinator.test';
 import syncPlaylistRestoreTest from './ets/test/SyncPlaylistRestore.test';
 import playlistImportActionsTest from './ets/test/PlaylistImportActions.test';
+import shuffleTasteTest from './ets/test/ShuffleTaste.test';
+import weightedShufflePlannerTest from './ets/test/WeightedShufflePlanner.test';
+import queueEnginePlannedTest from './ets/test/QueueEnginePlanned.test';
+import shufflePersistenceTest from './ets/test/ShufflePersistence.test';
 
 export default function testsuite(): void {
   lrcParserTest();
@@ -266,4 +270,8 @@ export default function testsuite(): void {
   sourceSyncCoordinatorTest();
   syncPlaylistRestoreTest();
   playlistImportActionsTest();
+  shuffleTasteTest();
+  weightedShufflePlannerTest();
+  queueEnginePlannedTest();
+  shufflePersistenceTest();
 }

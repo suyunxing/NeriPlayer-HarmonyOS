@@ -75,5 +75,42 @@ export default function avPlaylistPolicyTest(): void {
       expect(shouldPrimeNext(primeInput(3, RepeatMode.OFF, -1, false, true))).assertFalse();
       expect(shouldPrimeNext(primeInput(3, RepeatMode.ALL, 2, false, false))).assertFalse();
     });
+
+    it('shouldPrimeNextRejectsEnhancedShuffleAndKeepsDefaultUnchanged', 0, () => {
+      const base = primeInput(3, RepeatMode.ALL, 2, false, true);
+      expect(shouldPrimeNext(base)).assertTrue();
+      const explicitOff: PrimeNextInput = {
+        queueLength: base.queueLength,
+        repeatMode: base.repeatMode,
+        nextIndex: base.nextIndex,
+        listenTogetherActive: base.listenTogetherActive,
+        nextOfflineAvailable: base.nextOfflineAvailable,
+        enhancedShuffleActive: false
+      };
+      expect(shouldPrimeNext(explicitOff)).assertTrue();
+      const enhanced: PrimeNextInput = {
+        queueLength: base.queueLength,
+        repeatMode: base.repeatMode,
+        nextIndex: base.nextIndex,
+        listenTogetherActive: base.listenTogetherActive,
+        nextOfflineAvailable: base.nextOfflineAvailable,
+        enhancedShuffleActive: true
+      };
+      expect(shouldPrimeNext(enhanced)).assertFalse();
+    });
+
+    it('peekPredictsPlannedBagOrderExactlyWhileBagNonEmpty', 0, () => {
+      const engine = engineStarted(5, 0, true, 42, RepeatMode.ALL);
+      engine.setShuffleOrder([3, 1, 4, 2]);
+      expect(peekNextIndex(engine, false)).assertEqual(3);
+      expect(peekNextIndex(engine, false)).assertEqual(3);
+      expect(engine.next(false)).assertEqual(3);
+      expect(peekNextIndex(engine, false)).assertEqual(1);
+      expect(engine.next(false)).assertEqual(1);
+      expect(peekNextIndex(engine, false)).assertEqual(4);
+      expect(engine.next(false)).assertEqual(4);
+      expect(peekNextIndex(engine, false)).assertEqual(2);
+      expect(engine.next(false)).assertEqual(2);
+    });
   });
 }
