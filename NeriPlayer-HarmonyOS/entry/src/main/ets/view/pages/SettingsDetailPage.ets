@@ -585,9 +585,13 @@ export struct SettingsDetailPage {
       secondaryButton: {
         value: '清除',
         action: () => {
-          ShuffleTasteRepository.clear().then(() => {
-            PlayerManager.onEnhancedShuffleSettingChanged();
-            promptAction.openToast({ message: '已清除随机偏好' });
+          ShuffleTasteRepository.clear().then((ok: boolean) => {
+            if (ok) {
+              PlayerManager.onEnhancedShuffleSettingChanged();
+              promptAction.openToast({ message: '已清除随机偏好' });
+            } else {
+              promptAction.openToast({ message: '清除随机偏好失败，请重试' });
+            }
           });
         }
       }

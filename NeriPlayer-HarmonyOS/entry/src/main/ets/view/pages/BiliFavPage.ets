@@ -84,6 +84,8 @@ export struct BiliFavPage {
   private hasMore: boolean = false;
   private seenBvids: Set<string> = new Set();
   private lastPageError: string = '';
+  /** In-flight next-page fetch shared by manual loadMore and auto ensureAllLoaded. */
+  private pageInFlight: Promise<boolean> | null = null;
 
   private mediaId(): number {
     const id = Number(this.favParam);
@@ -232,14 +234,34 @@ export struct BiliFavPage {
     }
   }
 
+  /**
+   * Single-flight next-page fetch: manual loadMore() and auto ensureAllLoaded()
+   * share the same in-flight promise so the same page is never requested twice
+   * (overlapping requests would double-increment page and skip a page).
+   */
+  private requestNextPage(): Promise<boolean> {
+    if (this.pageInFlight !== null) {
+      return this.pageInFlight;
+    }
+    if (!this.hasMore) {
+      return Promise.resolve(true);
+    }
+    const task: Promise<boolean> = this.loadOneMorePage().then((ok: boolean): boolean => {
+      this.pageInFlight = null;
+      return ok;
+    });
+    this.pageInFlight = task;
+    return task;
+  }
+
   private async loadMore(): Promise<void> {
     if (!this.hasMore || this.loadingMore || this.loading || this.preparingPlay) {
       return;
     }
     this.loadingMore = true;
     try {
-      const ok = await this.loadOneMorePage();
-      if (!ok) {
+      const ok = await this.requestNextPage();
+      if (!ok && !this.preparingPlay) {
         promptAction.openToast({ message: `加载更多失败：${this.lastPageError}` });
       }
     } finally {
@@ -249,18 +271,11 @@ export struct BiliFavPage {
 
   /**
    * Pre-play pagination completion: avoids starting shuffle over only the
-   * first loaded page while later pages stay missing. Bound to playIntent so
-   * leaving the page or starting another action cancels the pending play.
-   * Single-instance (playAll early-returns while preparingPlay is true).
+   * first loaded page while later pages stay missing. Reuses any in-flight
+   * manual page request instead of polling and starting an overlapping fetch;
+   * bound to playIntent so leaving the page or another action cancels it.
    */
   private async ensureAllLoaded(intent: number): Promise<void> {
-    let waits = 0;
-    while (this.loadingMore && this.playIntent.isCurrent(intent) && waits < 40) {
-      await new Promise<void>((resolve) => {
-        setTimeout((): void => resolve(), 50);
-      });
-      waits += 1;
-    }
     if (!this.playIntent.isCurrent(intent)) {
       return;
     }
@@ -268,8 +283,7 @@ export struct BiliFavPage {
     try {
       let fetched = 0;
       while (this.hasMore && fetched < MAX_AUTO_PLAY_PAGES && this.playIntent.isCurrent(intent)) {
-        // preparingPlay already blocks loadMore(); keep loadingMore for UI spinner only.
-        const ok = await this.loadOneMorePage();
+        const ok = await this.requestNextPage();
         if (!this.playIntent.isCurrent(intent)) {
           return;
         }
@@ -280,7 +294,6 @@ export struct BiliFavPage {
         fetched += 1;
       }
     } finally {
-      this.loadingMore = false;
       this.preparingPlay = false;
     }
   }

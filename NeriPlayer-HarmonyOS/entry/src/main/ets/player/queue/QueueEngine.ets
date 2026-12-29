@@ -156,9 +156,10 @@ export class QueueEngine {
 
   /**
    * Restores a persisted engine-internal bag (next track at the end, unlike
-   * setShuffleOrder's play-order input). Marks the bag as planned.
+   * setShuffleOrder's play-order input) plus the parked future stack (last
+   * element is the next track, matching getFuture()). Marks the bag as planned.
    */
-  restoreShufflePlan(plan: number[]): void {
+  restoreShufflePlan(plan: number[], future: number[] = []): void {
     const clean: number[] = [];
     const seen: Set<number> = new Set<number>();
     for (const value of plan) {
@@ -169,7 +170,18 @@ export class QueueEngine {
       seen.add(value);
       clean.push(value);
     }
+    const cleanFuture: number[] = [];
+    const seenFuture: Set<number> = new Set<number>();
+    for (const value of future) {
+      if (!Number.isInteger(value) || value < 0 || value >= this.queueSize ||
+        value === this.currentIndex || seen.has(value) || seenFuture.has(value)) {
+        continue;
+      }
+      seenFuture.add(value);
+      cleanFuture.push(value);
+    }
     this.bag = clean;
+    this.future = cleanFuture;
     this.plannedShuffle = true;
   }
 

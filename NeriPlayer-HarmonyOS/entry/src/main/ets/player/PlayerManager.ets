@@ -21,7 +21,11 @@ import { HistoryRepository } from '../data/HistoryRepository';
 import { PlaybackStatsRepository } from '../data/PlaybackStatsRepository';
 import { PlaybackStateRepository } from '../data/PlaybackStateRepository';
 import { AppPreferences } from '../data/AppPreferences';
-import { PersistedPlaybackState, validateShufflePlan } from '../model/PersistedPlaybackState';
+import {
+  PersistedPlaybackState,
+  validateShuffleFuture,
+  validateShufflePlan
+} from '../model/PersistedPlaybackState';
 import { ShuffleTasteRepository } from '../data/ShuffleTasteRepository';
 import {
   albumKey,
@@ -1104,13 +1108,20 @@ export class PlayerManager {
       PlayerManager.resolveCurrentIndexAfterEdit(currentSong),
       !smartPlanned
     );
-    if (smartPlanned && PlayerManager.engine.isPlannedShuffle() && PlayerManager.queue.length > 0) {
-      // Insert the appended song at a random position of the remaining cycle
-      // instead of rebuilding the whole bag or parking it at the tail.
-      PlayerManager.engine.insertIntoShuffleBag(
-        PlayerManager.queue.length - 1,
-        pickInsertSlot(PlayerManager.engine.getBag().length, PlayerManager.shuffleProdRng)
-      );
+    if (smartPlanned && PlayerManager.queue.length > 0) {
+      if (PlayerManager.engine.isPlannedShuffle()) {
+        // Insert the appended song at a random position of the remaining cycle
+        // instead of rebuilding the whole bag or parking it at the tail.
+        PlayerManager.engine.insertIntoShuffleBag(
+          PlayerManager.queue.length - 1,
+          pickInsertSlot(PlayerManager.engine.getBag().length, PlayerManager.shuffleProdRng)
+        );
+      } else {
+        // No maintainable planned bag (e.g. a single-track replay rebuilt the
+        // uniform bag and cleared the planned flag): build a fresh planned
+        // cycle that includes the appended song instead of leaving it stranded.
+        PlayerManager.refreshSmartShufflePlan();
+      }
     }
     PlayerManager.publishQueue();
     PlayerManager.emitQueueUpdateCommand();
@@ -1623,8 +1634,9 @@ export class PlayerManager {
     PlayerManager.shuffleSmartOrigin = false;
     if (keepModeState && state.shuffle && PlayerManager.isSmartShuffleActive()) {
       if (state.shufflePlanned &&
-        validateShufflePlan(state.shufflePlan, state.songs.length, startQueueIndex)) {
-        PlayerManager.engine.restoreShufflePlan(state.shufflePlan);
+        validateShufflePlan(state.shufflePlan, state.songs.length, startQueueIndex) &&
+        validateShuffleFuture(state.shuffleFuture, state.shufflePlan, state.songs.length, startQueueIndex)) {
+        PlayerManager.engine.restoreShufflePlan(state.shufflePlan, state.shuffleFuture);
       } else {
         PlayerManager.refreshSmartShufflePlan();
       }
@@ -2925,7 +2937,8 @@ export class PlayerManager {
       PlayerManager.engine.shuffle,
       PlayerManager.speed,
       shufflePlanned ? PlayerManager.engine.getBag() : [],
-      shufflePlanned
+      shufflePlanned,
+      shufflePlanned ? PlayerManager.engine.getFuture() : []
     );
     PlaybackStateRepository.save(state);
     ShuffleTasteRepository.flush();

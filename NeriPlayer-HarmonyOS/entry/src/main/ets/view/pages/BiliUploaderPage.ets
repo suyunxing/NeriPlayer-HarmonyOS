@@ -78,6 +78,8 @@ export struct BiliUploaderPage {
   private contentPage: number = 1;
   private seenContentIds: Set<number> = new Set();
   private lastVideoPageError: string = '';
+  /** In-flight next-video-page fetch shared by manual loadMoreVideos and auto ensureAllLoaded. */
+  private videoPageInFlight: Promise<boolean> | null = null;
 
   onSongsChanged(): void {
     this.songsDs.reset(this.songs);
@@ -192,14 +194,34 @@ export struct BiliUploaderPage {
     }
   }
 
+  /**
+   * Single-flight next-video-page fetch: manual loadMoreVideos() and auto
+   * ensureAllLoaded() share the same in-flight promise so the same page is
+   * never requested twice and a late response cannot roll videoPage back.
+   */
+  private requestNextVideoPage(): Promise<boolean> {
+    if (this.videoPageInFlight !== null) {
+      return this.videoPageInFlight;
+    }
+    if (!this.videosHasMore) {
+      return Promise.resolve(true);
+    }
+    const task: Promise<boolean> = this.loadOneMoreVideoPage().then((ok: boolean): boolean => {
+      this.videoPageInFlight = null;
+      return ok;
+    });
+    this.videoPageInFlight = task;
+    return task;
+  }
+
   private async loadMoreVideos(): Promise<void> {
     if (!this.videosHasMore || this.videosLoadingMore || this.loading || this.preparingPlay) {
       return;
     }
     this.videosLoadingMore = true;
     try {
-      const ok = await this.loadOneMoreVideoPage();
-      if (!ok) {
+      const ok = await this.requestNextVideoPage();
+      if (!ok && !this.preparingPlay) {
         promptAction.openToast({ message: `加载更多失败：${this.lastVideoPageError}` });
       }
     } finally {
@@ -209,13 +231,6 @@ export struct BiliUploaderPage {
 
   /** Pre-play video pagination completion bound to the play intent token. */
   private async ensureAllLoaded(intent: number): Promise<void> {
-    let waits = 0;
-    while (this.videosLoadingMore && this.playIntent.isCurrent(intent) && waits < 40) {
-      await new Promise<void>((resolve) => {
-        setTimeout((): void => resolve(), 50);
-      });
-      waits += 1;
-    }
     if (!this.playIntent.isCurrent(intent)) {
       return;
     }
@@ -223,8 +238,7 @@ export struct BiliUploaderPage {
     try {
       let fetched = 0;
       while (this.videosHasMore && fetched < MAX_AUTO_PLAY_PAGES && this.playIntent.isCurrent(intent)) {
-        // preparingPlay already blocks loadMoreVideos().
-        const ok = await this.loadOneMoreVideoPage();
+        const ok = await this.requestNextVideoPage();
         if (!this.playIntent.isCurrent(intent)) {
           return;
         }
@@ -235,7 +249,6 @@ export struct BiliUploaderPage {
         fetched += 1;
       }
     } finally {
-      this.videosLoadingMore = false;
       this.preparingPlay = false;
     }
   }

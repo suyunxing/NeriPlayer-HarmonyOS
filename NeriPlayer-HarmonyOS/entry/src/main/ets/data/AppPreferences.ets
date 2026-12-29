@@ -95,6 +95,27 @@ export class AppPreferences {
     }
   }
 
+  /**
+   * Same as putString but reports whether the value actually reached the
+   * preferences store (put + flush succeeded). Callers that track persisted
+   * revisions need this because putString swallows failures.
+   */
+  static async putStringVerified(key: string, value: string): Promise<boolean> {
+    const store = await AppPreferences.readyStore();
+    if (store === null) {
+      return false;
+    }
+    try {
+      await store.put(key, value);
+      await store.flush();
+      return true;
+    } catch (error) {
+      const e = error as Error;
+      Logger.warn(`AppPreferences.putStringVerified(${key}) failed: ${e.message}`);
+      return false;
+    }
+  }
+
   static async putNumber(key: string, value: number): Promise<void> {
     const store = await AppPreferences.readyStore();
     if (store === null) {

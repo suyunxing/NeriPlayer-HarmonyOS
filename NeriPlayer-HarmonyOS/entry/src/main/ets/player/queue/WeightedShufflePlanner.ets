@@ -178,6 +178,12 @@ function hasBackwardConflict(
  *   sides of i, accepting only swaps that leave both i and j fully valid.
  * Inevitable pigeonhole clusters are left in place. O(passes * n * window).
  */
+function swapPositions(plan: number[], a: number, b: number): void {
+  const tmp = plan[a];
+  plan[a] = plan[b];
+  plan[b] = tmp;
+}
+
 function repairClustering(order: number[], items: WeightedItem[]): number[] {
   if (order.length < 2) {
     return order;
@@ -194,14 +200,11 @@ function repairClustering(order: number[], items: WeightedItem[]): number[] {
     }
     const maxJ = Math.min(plan.length - 1, i + ShuffleTuning.REPAIR_WINDOW);
     for (let j = i + 1; j <= maxJ; j++) {
-      const trial = plan.slice();
-      trial[i] = plan[j];
-      trial[j] = plan[i];
-      if (isPosValid(trial, i, byIndex) && isPosValid(trial, j, byIndex)) {
-        plan[i] = trial[i];
-        plan[j] = trial[j];
+      swapPositions(plan, i, j);
+      if (isPosValid(plan, i, byIndex) && isPosValid(plan, j, byIndex)) {
         break;
       }
+      swapPositions(plan, i, j);
     }
   }
 
@@ -218,15 +221,12 @@ function repairClustering(order: number[], items: WeightedItem[]): number[] {
         if (j === i) {
           continue;
         }
-        const trial = plan.slice();
-        trial[i] = plan[j];
-        trial[j] = plan[i];
-        if (isPosValid(trial, i, byIndex) && isPosValid(trial, j, byIndex)) {
-          plan[i] = trial[i];
-          plan[j] = trial[j];
+        swapPositions(plan, i, j);
+        if (isPosValid(plan, i, byIndex) && isPosValid(plan, j, byIndex)) {
           changed = true;
           break;
         }
+        swapPositions(plan, i, j);
       }
     }
     if (!changed) {

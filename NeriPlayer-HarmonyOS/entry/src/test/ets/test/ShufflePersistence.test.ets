@@ -1,5 +1,9 @@
 import { describe, it, expect } from '@ohos/hypium';
-import { PersistedPlaybackState, validateShufflePlan } from '../../../main/ets/model/PersistedPlaybackState';
+import {
+  PersistedPlaybackState,
+  validateShuffleFuture,
+  validateShufflePlan
+} from '../../../main/ets/model/PersistedPlaybackState';
 import { SongItem } from '../../../main/ets/model/SongItem';
 import { RepeatMode } from '../../../main/ets/player/PlaybackConstants';
 import { QueueEngine } from '../../../main/ets/player/queue/QueueEngine';
@@ -37,6 +41,7 @@ export default function shufflePersistenceTest(): void {
       expect(restored!.shuffle).assertTrue();
       expect(restored!.shufflePlanned).assertFalse();
       expect(restored!.shufflePlan.length).assertEqual(0);
+      expect(restored!.shuffleFuture.length).assertEqual(0);
       expect(restored!.songs.length).assertEqual(1);
     });
 
@@ -98,6 +103,93 @@ export default function shufflePersistenceTest(): void {
       // Next sequence after cold-start restore matches original bag tail order.
       expect(restoredEngine.next(true)).assertEqual(original.next(true));
       expect(restoredEngine.next(true)).assertEqual(original.next(true));
+    });
+
+    it('roundTripsShuffleFutureAlongsidePlan', 0, () => {
+      const state = new PersistedPlaybackState(
+        sampleSongs(), 0, 0, RepeatMode.ALL, true, 1.0, [2], true, [1]);
+      const restored = PersistedPlaybackState.fromJson(state.toJson());
+      expect(restored !== null).assertTrue();
+      expect(restored!.shuffleFuture.length).assertEqual(1);
+      expect(restored!.shuffleFuture[0]).assertEqual(1);
+    });
+
+    it('corruptedShuffleFutureOnlyDropsPlan', 0, () => {
+      const notArray = '{"songs":[],"shuffle":true,"shufflePlanned":true,"shufflePlan":[1],"shuffleFuture":"bad"}';
+      const r1 = PersistedPlaybackState.fromJson(notArray);
+      expect(r1 !== null).assertTrue();
+      expect(r1!.shufflePlanned).assertFalse();
+      expect(r1!.shufflePlan.length).assertEqual(0);
+      expect(r1!.shuffleFuture.length).assertEqual(0);
+
+      const badEntry = '{"songs":[],"shuffle":true,"shufflePlanned":true,"shufflePlan":[1],"shuffleFuture":[2,"x"]}';
+      const r2 = PersistedPlaybackState.fromJson(badEntry);
+      expect(r2 !== null).assertTrue();
+      expect(r2!.shufflePlanned).assertFalse();
+      expect(r2!.shuffleFuture.length).assertEqual(0);
+    });
+
+    it('validateShuffleFutureAcceptsAndRejectsExpectedShapes', 0, () => {
+      expect(validateShuffleFuture([1], [2], 3, 0)).assertTrue();
+      expect(validateShuffleFuture([], [], 3, 0)).assertTrue();
+      expect(validateShuffleFuture([2], [], 3, 0)).assertTrue();
+      expect(validateShuffleFuture([3], [], 3, 0)).assertFalse(); // out of range
+      expect(validateShuffleFuture([-1], [], 3, 0)).assertFalse(); // negative
+      expect(validateShuffleFuture([1.5], [], 4, 0)).assertFalse(); // non-integer
+      expect(validateShuffleFuture([0], [], 3, 0)).assertFalse(); // contains current
+      expect(validateShuffleFuture([1, 1], [], 3, 0)).assertFalse(); // duplicate
+      expect(validateShuffleFuture([1], [1], 3, 0)).assertFalse(); // overlaps bag
+      expect(validateShuffleFuture([1, 2], [], 2, 0)).assertFalse(); // longer than n-1
+      expect(validateShuffleFuture([], [], 0, -1)).assertFalse(); // empty queue
+      expect(validateShuffleFuture([], [], 3, 5)).assertFalse(); // bad current index
+    });
+
+    it('nextUpTrackSurvivesPersistAndRestoreWhenBagEmpty', 0, () => {
+      const engine = new QueueEngine(7);
+      engine.setQueueSize(2);
+      engine.start(0, true, RepeatMode.OFF);
+      engine.setShuffleOrder([1]); // bag [1], planned
+      // "下一首播放" existing index 1: moves it from bag to future (bag empty, future [1]).
+      engine.applyQueueEdit(1, 1, 1, 2, 0, false);
+      expect(engine.getBag().length).assertEqual(0);
+      expect(engine.getFuture().length).assertEqual(1);
+      expect(engine.getFuture()[0]).assertEqual(1);
+      expect(engine.isPlannedShuffle()).assertTrue();
+
+      const state = new PersistedPlaybackState(
+        sampleSongs().slice(0, 2), 0, 0, RepeatMode.OFF, true, 1.0,
+        engine.getBag(), true, engine.getFuture());
+      const restoredState = PersistedPlaybackState.fromJson(state.toJson());
+      expect(restoredState !== null).assertTrue();
+      expect(restoredState!.shuffleFuture.length).assertEqual(1);
+      expect(restoredState!.shuffleFuture[0]).assertEqual(1);
+      expect(validateShufflePlan(restoredState!.shufflePlan, 2, 0)).assertTrue();
+      expect(validateShuffleFuture(
+        restoredState!.shuffleFuture, restoredState!.shufflePlan, 2, 0)).assertTrue();
+
+      const restored = new QueueEngine(99);
+      restored.setQueueSize(2);
+      restored.start(0, true, RepeatMode.OFF);
+      restored.restoreShufflePlan(restoredState!.shufflePlan, restoredState!.shuffleFuture);
+      expect(restored.next(false)).assertEqual(1);
+    });
+
+    it('restoreShufflePlanRestoresBagAndFutureOrder', 0, () => {
+      const engine = new QueueEngine(5);
+      engine.setQueueSize(4);
+      engine.start(0, true, RepeatMode.ALL);
+      engine.setShuffleOrder([1, 2, 3]); // bag [3, 2, 1]
+      engine.applyQueueEdit(2, 1, 1, 4, 0, false); // move index 2 to next -> future [1], bag [3, 2]
+      expect(engine.getFuture().length).assertEqual(1);
+      expect(engine.getFuture()[0]).assertEqual(1);
+
+      const restored = new QueueEngine(99);
+      restored.setQueueSize(4);
+      restored.start(0, true, RepeatMode.ALL);
+      restored.restoreShufflePlan(engine.getBag(), engine.getFuture());
+      expect(restored.next(false)).assertEqual(engine.next(false)); // future 1
+      expect(restored.next(false)).assertEqual(engine.next(false)); // bag top
+      expect(restored.next(false)).assertEqual(engine.next(false));
     });
   });
 }

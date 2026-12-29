@@ -10,9 +10,9 @@ import { RepeatMode } from '../player/PlaybackConstants';
  * PersistedState (last_playlist.json).
  *
  * v2 adds optional enhanced-shuffle plan fields: shufflePlanned marks that
- * shufflePlan holds the engine-internal planned bag (next track at the end),
- * and shufflePlan carries that index array. v1 payloads omit both and fall
- * back to a freshly built bag on restore.
+ * shufflePlan/shuffleFuture hold the engine-internal planned bag and parked
+ * future stack (last future element plays next); v1 payloads omit them and
+ * fall back to a freshly built bag on restore.
  */
 export class PersistedPlaybackState {
   static readonly CURRENT_VERSION: number = 2;
@@ -26,6 +26,7 @@ export class PersistedPlaybackState {
   speed: number;
   shufflePlan: number[];
   shufflePlanned: boolean;
+  shuffleFuture: number[];
 
   constructor(
     songs: SongItem[] = [],
@@ -35,7 +36,8 @@ export class PersistedPlaybackState {
     shuffle: boolean = false,
     speed: number = 1.0,
     shufflePlan: number[] = [],
-    shufflePlanned: boolean = false
+    shufflePlanned: boolean = false,
+    shuffleFuture: number[] = []
   ) {
     this.version = PersistedPlaybackState.CURRENT_VERSION;
     this.songs = songs;
@@ -46,6 +48,7 @@ export class PersistedPlaybackState {
     this.speed = speed;
     this.shufflePlan = shufflePlan;
     this.shufflePlanned = shufflePlanned;
+    this.shuffleFuture = shuffleFuture;
   }
 
   toJson(): string {
@@ -55,8 +58,8 @@ export class PersistedPlaybackState {
   /**
    * Parses a persisted snapshot. Unknown/missing fields fall back to defaults
    * and an invalid repeatMode falls back to ALL (Android applies the same
-   * whitelist on restore). Corrupted shufflePlan only drops the plan, never
-   * the queue itself. Returns null when the payload is not usable.
+   * whitelist on restore). Corrupted shufflePlan/shuffleFuture only drops the
+   * plan, never the queue itself. Returns null when the payload is not usable.
    */
   static fromJson(json: string): PersistedPlaybackState | null {
     let raw: Record<string, Object>;
@@ -86,6 +89,7 @@ export class PersistedPlaybackState {
     const shuffle = Boolean(raw['shuffle'] ?? false);
     let shufflePlanned = Boolean(raw['shufflePlanned'] ?? false);
     let shufflePlan: number[] = [];
+    let shuffleFuture: number[] = [];
     let planInvalid = false;
     const rawPlan = raw['shufflePlan'];
     if (rawPlan !== undefined) {
@@ -102,8 +106,24 @@ export class PersistedPlaybackState {
         }
       }
     }
+    const rawFuture = raw['shuffleFuture'];
+    if (rawFuture !== undefined) {
+      if (!Array.isArray(rawFuture)) {
+        planInvalid = true;
+      } else {
+        const entries = rawFuture as Object[];
+        for (const entry of entries) {
+          if (typeof entry !== 'number' || !Number.isFinite(entry as number)) {
+            planInvalid = true;
+            break;
+          }
+          shuffleFuture.push(entry as number);
+        }
+      }
+    }
     if (planInvalid || !shuffle || !shufflePlanned) {
       shufflePlan = [];
+      shuffleFuture = [];
       shufflePlanned = false;
     }
     return new PersistedPlaybackState(
@@ -114,7 +134,8 @@ export class PersistedPlaybackState {
       shuffle,
       speedRaw > 0 ? speedRaw : 1.0,
       shufflePlan,
-      shufflePlanned
+      shufflePlanned,
+      shuffleFuture
     );
   }
 
@@ -146,6 +167,38 @@ export function validateShufflePlan(plan: number[], queueSize: number, currentIn
       return false;
     }
     seen.add(value);
+  }
+  return true;
+}
+
+/**
+ * Validates the persisted future stack (last element plays next) against the
+ * queue and the planned bag: integers within [0, queueSize), no duplicates,
+ * never the current track and never overlapping a track already in the bag.
+ */
+export function validateShuffleFuture(
+  future: number[],
+  plan: number[],
+  queueSize: number,
+  currentIndex: number
+): boolean {
+  if (queueSize <= 0 || currentIndex < 0 || currentIndex >= queueSize) {
+    return false;
+  }
+  if (future.length > queueSize - 1) {
+    return false;
+  }
+  const inBag: Set<number> = new Set<number>();
+  for (const value of plan) {
+    inBag.add(value);
+  }
+  const seenFuture: Set<number> = new Set<number>();
+  for (const value of future) {
+    if (!Number.isInteger(value) || value < 0 || value >= queueSize ||
+      value === currentIndex || inBag.has(value) || seenFuture.has(value)) {
+      return false;
+    }
+    seenFuture.add(value);
   }
   return true;
 }
