@@ -13,7 +13,6 @@ import {
   biliUploaderVideoToSongItem
 } from '../../network/BiliUploaderSpace';
 import { PlayerManager } from '../../player/PlayerManager';
-import { resolvePlaylistPlaybackStartIndex } from '../../player/queue/QueueEngine';
 import { Theme } from '../Theme';
 import { AccentScheme } from '../theme/AccentScheme';
 import {
@@ -31,6 +30,9 @@ import { HeaderPill } from '../components/PlaylistHeader';
 import { coverThumbnailUrl } from '../../util/CoverUrls';
 import { HdsNavDestination } from '@kit.UIDesignKit';
 import { subPageTitleBar, SubPageBottomFade, SUB_TITLEBAR_SPACE_VP, SUB_BOTTOM_CLEARANCE_VP } from '../components/HdsSubPage';
+
+/** Upper bound on pages pre-fetched before playback to guard bad continuations. */
+const MAX_AUTO_PLAY_PAGES: number = 50;
 
 /**
  * Bilibili uploader space (x/space/wbi/acc/info + arc/search +
@@ -57,6 +59,7 @@ export struct BiliUploaderPage {
   @State contentsHasMore: boolean = false;
   @State videosLoadingMore: boolean = false;
   @State contentsLoadingMore: boolean = false;
+  @State preparingPlay: boolean = false;
   /** B 站多 P 视频的分 P 选择面板（点击单行视频时按需加载）。 */
   @State partsSheetOpen: boolean = false;
   @State partsTitle: string = '';
@@ -74,6 +77,7 @@ export struct BiliUploaderPage {
   private videoPage: number = 1;
   private contentPage: number = 1;
   private seenContentIds: Set<number> = new Set();
+  private lastVideoPageError: string = '';
 
   onSongsChanged(): void {
     this.songsDs.reset(this.songs);
@@ -170,22 +174,70 @@ export struct BiliUploaderPage {
     }
   }
 
-  private async loadMoreVideos(): Promise<void> {
-    if (!this.videosHasMore || this.videosLoadingMore || this.loading) {
-      return;
+  /** Fetches one more video page; caller owns videosLoadingMore serialization. */
+  private async loadOneMoreVideoPage(): Promise<boolean> {
+    if (!this.videosHasMore) {
+      return true;
     }
-    this.videosLoadingMore = true;
     try {
       const page = await BiliApi.getUploaderVideos(this.mid(), this.videoPage + 1);
       this.videoPage = page.page;
       this.videosHasMore = page.hasMore;
       this.appendVideos(page.items);
       this.remapSongs();
+      return true;
     } catch (error) {
-      const e = error as Error;
-      promptAction.openToast({ message: `加载更多失败：${e.message}` });
+      this.lastVideoPageError = (error as Error).message;
+      return false;
     }
-    this.videosLoadingMore = false;
+  }
+
+  private async loadMoreVideos(): Promise<void> {
+    if (!this.videosHasMore || this.videosLoadingMore || this.loading || this.preparingPlay) {
+      return;
+    }
+    this.videosLoadingMore = true;
+    try {
+      const ok = await this.loadOneMoreVideoPage();
+      if (!ok) {
+        promptAction.openToast({ message: `加载更多失败：${this.lastVideoPageError}` });
+      }
+    } finally {
+      this.videosLoadingMore = false;
+    }
+  }
+
+  /** Pre-play video pagination completion bound to the play intent token. */
+  private async ensureAllLoaded(intent: number): Promise<void> {
+    let waits = 0;
+    while (this.videosLoadingMore && this.playIntent.isCurrent(intent) && waits < 40) {
+      await new Promise<void>((resolve) => {
+        setTimeout((): void => resolve(), 50);
+      });
+      waits += 1;
+    }
+    if (!this.playIntent.isCurrent(intent)) {
+      return;
+    }
+    this.preparingPlay = true;
+    try {
+      let fetched = 0;
+      while (this.videosHasMore && fetched < MAX_AUTO_PLAY_PAGES && this.playIntent.isCurrent(intent)) {
+        // preparingPlay already blocks loadMoreVideos().
+        const ok = await this.loadOneMoreVideoPage();
+        if (!this.playIntent.isCurrent(intent)) {
+          return;
+        }
+        if (!ok) {
+          promptAction.openToast({ message: `部分歌曲加载失败，仅播放已加载 ${this.songs.length} 首` });
+          return;
+        }
+        fetched += 1;
+      }
+    } finally {
+      this.videosLoadingMore = false;
+      this.preparingPlay = false;
+    }
   }
 
   private async loadMoreContents(): Promise<void> {
@@ -205,20 +257,24 @@ export struct BiliUploaderPage {
     this.contentsLoadingMore = false;
   }
 
-  private playAll(shuffle: boolean): void {
+  private async playAll(shuffle: boolean): Promise<void> {
+    if (this.preparingPlay) {
+      return;
+    }
     if (this.songs.length === 0) {
       promptAction.openToast({ message: '该 UP 主没有可播放的投稿' });
       return;
     }
-    const startIndex = resolvePlaylistPlaybackStartIndex(
-      this.songs.length,
-      shuffle,
-      Math.floor(Math.random() * this.songs.length)
-    );
     // 新的播放意图：尚未返回的行点击分 P 探测立即失效（旧探测不弹面板/不覆盖播放）。
-    this.playIntent.next();
+    const intent = this.playIntent.next();
+    await this.ensureAllLoaded(intent);
+    if (!this.playIntent.isCurrent(intent)) {
+      return;
+    }
+    const songs = this.songs;
+    const startIndex = PlayerManager.resolveShuffleStartIndex(songs, shuffle);
     PlayerManager.setShuffle(shuffle);
-    PlayerManager.playPlaylist(this.songs, startIndex);
+    PlayerManager.playPlaylist(songs, startIndex);
     Router.push(Router.NOW_PLAYING);
   }
 
@@ -466,13 +522,13 @@ export struct BiliUploaderPage {
             ListItem() {
               Row({ space: 10 }) {
                 HeaderPill({
-                  label: '全部播放',
+                  label: this.preparingPlay ? '正在加载全部歌曲…' : '全部播放',
                   filled: true,
-                  onTap: (): void => this.playAll(false)
+                  onTap: (): void => { void this.playAll(false); }
                 })
                 HeaderPill({
-                  label: '随机播放',
-                  onTap: (): void => this.playAll(true)
+                  label: this.preparingPlay ? '正在加载全部歌曲…' : '随机播放',
+                  onTap: (): void => { void this.playAll(true); }
                 })
               }
               .padding({ bottom: 10 })
