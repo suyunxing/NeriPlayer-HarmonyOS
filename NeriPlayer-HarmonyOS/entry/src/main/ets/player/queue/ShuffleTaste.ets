@@ -145,6 +145,38 @@ export function shouldRecordSkip(
   return originAuto && manual && isQuickSkip(positionMs, durationMs);
 }
 
+/** Taste effect of leaving the current track. */
+export enum DepartureTasteOutcome {
+  NONE = 0,
+  PLAYED = 1,
+  SKIP = 2
+}
+
+/**
+ * Classifies a departure into the taste table. trackStarted is false while the
+ * selected track has not begun its own transition yet (e.g. a second skip
+ * while the previous track is still fading out): positionMs/durationMs still
+ * describe the previous track, so the pending track is evaluated at zero
+ * progress and can only land in the quick-skip branch, never be counted as
+ * played.
+ */
+export function resolveDepartureTasteOutcome(
+  originAuto: boolean,
+  manual: boolean,
+  positionMs: number,
+  durationMs: number,
+  trackStarted: boolean = true
+): DepartureTasteOutcome {
+  const effectivePositionMs = trackStarted ? positionMs : 0;
+  if (shouldRecordSkip(originAuto, manual, effectivePositionMs, durationMs)) {
+    return DepartureTasteOutcome.SKIP;
+  }
+  if (manual && !isQuickSkip(effectivePositionMs, durationMs)) {
+    return DepartureTasteOutcome.PLAYED;
+  }
+  return DepartureTasteOutcome.NONE;
+}
+
 /**
  * Normalized primary-artist group key used by the de-clustering pass.
  * Empty artist -> '' (no constraint).

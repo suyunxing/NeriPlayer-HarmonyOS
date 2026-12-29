@@ -158,6 +158,8 @@ export class QueueEngine {
    * Restores a persisted engine-internal bag (next track at the end, unlike
    * setShuffleOrder's play-order input) plus the parked future stack (last
    * element is the next track, matching getFuture()). Marks the bag as planned.
+   * Future is a replay trajectory: duplicates and the current index are kept
+   * (only out-of-range values and bag overlaps are dropped).
    */
   restoreShufflePlan(plan: number[], future: number[] = []): void {
     const clean: number[] = [];
@@ -171,13 +173,10 @@ export class QueueEngine {
       clean.push(value);
     }
     const cleanFuture: number[] = [];
-    const seenFuture: Set<number> = new Set<number>();
     for (const value of future) {
-      if (!Number.isInteger(value) || value < 0 || value >= this.queueSize ||
-        value === this.currentIndex || seen.has(value) || seenFuture.has(value)) {
+      if (!Number.isInteger(value) || value < 0 || value >= this.queueSize || seen.has(value)) {
         continue;
       }
-      seenFuture.add(value);
       cleanFuture.push(value);
     }
     this.bag = clean;
@@ -331,8 +330,9 @@ export class QueueEngine {
 
   /**
    * Goes back and returns the target queue index, or -1 when there is no
-   * previous track. Shuffle mode never touches the bag here: the revisited
-   * track was already drawn from it.
+   * previous track. In shuffle mode a revisited track that is still sitting in
+   * the bag (e.g. after a cycle was refilled) is removed from it, keeping the
+   * invariant that the current track is never in the bag.
    */
   previous(): number {
     if (this.queueSize === 0) {
@@ -347,6 +347,7 @@ export class QueueEngine {
       }
       this.currentIndex = this.history[this.history.length - 1];
       this.history.splice(this.history.length - 1, 1);
+      QueueEngine.removeAll(this.bag, this.currentIndex);
       return this.currentIndex;
     }
     if (this.currentIndex > 0) {

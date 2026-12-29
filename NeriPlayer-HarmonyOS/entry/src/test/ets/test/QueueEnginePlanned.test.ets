@@ -1,6 +1,14 @@
 import { describe, it, expect } from '@ohos/hypium';
 import { QueueEngine } from '../../../main/ets/player/queue/QueueEngine';
 import { RepeatMode } from '../../../main/ets/player/PlaybackConstants';
+import {
+  EnhancedShufflePlanContext,
+  ListenTogetherShuffleSyncResult,
+  applyListenTogetherShuffleSync,
+  dropEnhancedShufflePlan,
+  isEnhancedShuffleContextActive,
+  shouldDropEnhancedShufflePlan
+} from '../../../main/ets/player/queue/EnhancedShufflePolicy';
 
 function expectList(actual: number[], expected: number[]): void {
   expect(actual.length).assertEqual(expected.length);
@@ -204,6 +212,100 @@ export default function queueEnginePlannedTest(): void {
       expect(engine.isPlannedShuffle()).assertTrue();
       expect(engine.next(true)).assertEqual(0);
       expect(engine.getBag().length).assertEqual(0);
+    });
+
+    it('previousRemovesRevisitedTrackFromPlannedBag', 0, () => {
+      const engine = engineWith(3, 0);
+      engine.setShuffleOrder([1, 2]); // internal bag [2, 1]
+      expect(engine.next(true)).assertEqual(1);
+      expect(engine.next(true)).assertEqual(2);
+      engine.setShuffleOrder([0, 1]); // refilled cycle around 2: internal [1, 0]
+      expect(engine.previous()).assertEqual(1);
+      expect(engine.getBag().indexOf(1)).assertEqual(-1);
+      assertNoDuplicatesAndNotCurrent(engine);
+      expect(engine.next(true)).assertEqual(2); // future returns to old current
+      expect(engine.next(true)).assertEqual(0);
+    });
+
+    it('consecutivePreviousAcrossCycleRefillNeverReplaysCurrent', 0, () => {
+      const engine = engineWith(3, 0);
+      engine.setShuffleOrder([1, 2]);
+      expect(engine.next(true)).assertEqual(1);
+      expect(engine.next(true)).assertEqual(2);
+      engine.setShuffleOrder([0, 1]); // refilled bag [1, 0]
+      expect(engine.previous()).assertEqual(1);
+      expect(engine.previous()).assertEqual(0);
+      expectList(engine.getBag(), []);
+      expectList(engine.getFuture(), [2, 1]);
+      assertNoDuplicatesAndNotCurrent(engine);
+      expect(engine.next(true)).assertEqual(1);
+      expect(engine.next(true)).assertEqual(2);
+    });
+
+    it('roomWithIdenticalStateDropsPersonalEnhancedPlan', 0, () => {
+      const engine = engineWith(4, 1);
+      engine.setShuffleOrder([2, 0, 3]); // internal bag [3, 0, 2]
+      const context = new EnhancedShufflePlanContext();
+      context.listenTogetherActive = true;
+      context.enhancedShuffleEnabled = true;
+      context.shuffleEnabled = engine.shuffle; // room shuffle matches local
+      context.plannedShuffle = engine.isPlannedShuffle();
+      expect(isEnhancedShuffleContextActive(context)).assertFalse();
+      expect(shouldDropEnhancedShufflePlan(context)).assertTrue();
+      // Room shuffle flag equals the local engine (no mode rebuild branch),
+      // yet the shared sync helper must still drop the personal plan.
+      const syncResult = applyListenTogetherShuffleSync(engine, true, context);
+      expect(syncResult).assertEqual(ListenTogetherShuffleSyncResult.PLAN_DROPPED);
+      expect(engine.isPlannedShuffle()).assertFalse();
+      expect(engine.shuffle).assertTrue();
+      assertNoDuplicatesAndNotCurrent(engine);
+      expect(engine.getBag().length).assertEqual(3);
+      expect(engine.getFuture().length).assertEqual(0);
+      expect(engine.getHistory().length).assertEqual(0);
+      expect(dropEnhancedShufflePlan(engine)).assertFalse();
+      expect(applyListenTogetherShuffleSync(engine, true, context))
+        .assertEqual(ListenTogetherShuffleSyncResult.NONE);
+      // A room shuffle toggle still goes through the mode-change branch.
+      expect(applyListenTogetherShuffleSync(engine, false, context))
+        .assertEqual(ListenTogetherShuffleSyncResult.MODE_CHANGED);
+      expect(engine.shuffle).assertFalse();
+      expect(engine.isPlannedShuffle()).assertFalse();
+    });
+
+    it('localContextKeepsPlanAndLeavingRoomRebuildsItPerSettings', 0, () => {
+      const engine = engineWith(4, 1);
+      engine.setShuffleOrder([2, 0, 3]);
+      const local = new EnhancedShufflePlanContext();
+      local.listenTogetherActive = false;
+      local.enhancedShuffleEnabled = true;
+      local.shuffleEnabled = true;
+      local.plannedShuffle = engine.isPlannedShuffle();
+      expect(isEnhancedShuffleContextActive(local)).assertTrue();
+      expect(shouldDropEnhancedShufflePlan(local)).assertFalse();
+
+      expect(dropEnhancedShufflePlan(engine)).assertTrue();
+      expect(engine.isPlannedShuffle()).assertFalse();
+      // Leaving the room with enhanced shuffle enabled installs a fresh plan.
+      const exitEnabled = new EnhancedShufflePlanContext();
+      exitEnabled.listenTogetherActive = false;
+      exitEnabled.enhancedShuffleEnabled = true;
+      exitEnabled.shuffleEnabled = engine.shuffle;
+      exitEnabled.plannedShuffle = engine.isPlannedShuffle();
+      expect(isEnhancedShuffleContextActive(exitEnabled)).assertTrue();
+      engine.setShuffleOrder([3, 0, 2]);
+      expect(engine.isPlannedShuffle()).assertTrue();
+      expect(engine.next(true)).assertEqual(3);
+      expect(engine.next(true)).assertEqual(0);
+      expect(engine.next(true)).assertEqual(2);
+
+      // Leaving with the setting off never keeps/installs a planned cycle.
+      const exitDisabled = new EnhancedShufflePlanContext();
+      exitDisabled.listenTogetherActive = false;
+      exitDisabled.enhancedShuffleEnabled = false;
+      exitDisabled.shuffleEnabled = true;
+      exitDisabled.plannedShuffle = true;
+      expect(isEnhancedShuffleContextActive(exitDisabled)).assertFalse();
+      expect(shouldDropEnhancedShufflePlan(exitDisabled)).assertTrue();
     });
   });
 }

@@ -292,6 +292,9 @@ export struct BiliUploaderPage {
   }
 
   private openContent(content: BiliUploaderContent): void {
+    // 打开合集/系列页是压栈隐藏而非销毁；先作废在途的播放预取意图，避免旧
+    // playAll() 分页完成后在合集页上启动投稿播放覆盖用户当前操作。
+    this.playIntent.next();
     Router.push(Router.BILI_COLLECTION, JSON.stringify({
       kind: content.kind === BiliUploaderContentKind.SERIES ? 'series' : 'collection',
       id: content.id,

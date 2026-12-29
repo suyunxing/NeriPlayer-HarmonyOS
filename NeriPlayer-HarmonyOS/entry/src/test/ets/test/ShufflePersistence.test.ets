@@ -1,6 +1,9 @@
-import { describe, it, expect } from '@ohos/hypium';
+import { describe, it, expect, MockKit } from '@ohos/hypium';
+import { AppPreferences } from '../../../main/ets/data/AppPreferences';
+import { ShuffleTasteRepository } from '../../../main/ets/data/ShuffleTasteRepository';
 import {
   PersistedPlaybackState,
+  filterPersistedShufflePlan,
   validateShuffleFuture,
   validateShufflePlan
 } from '../../../main/ets/model/PersistedPlaybackState';
@@ -133,15 +136,113 @@ export default function shufflePersistenceTest(): void {
       expect(validateShuffleFuture([1], [2], 3, 0)).assertTrue();
       expect(validateShuffleFuture([], [], 3, 0)).assertTrue();
       expect(validateShuffleFuture([2], [], 3, 0)).assertTrue();
+      expect(validateShuffleFuture([0], [], 3, 0)).assertTrue(); // contains current (play next current)
+      expect(validateShuffleFuture([1, 1], [], 3, 0)).assertTrue(); // duplicates allowed
+      expect(validateShuffleFuture([1, 2, 1], [], 3, 0)).assertTrue(); // longer than n-1 allowed
       expect(validateShuffleFuture([3], [], 3, 0)).assertFalse(); // out of range
       expect(validateShuffleFuture([-1], [], 3, 0)).assertFalse(); // negative
       expect(validateShuffleFuture([1.5], [], 4, 0)).assertFalse(); // non-integer
-      expect(validateShuffleFuture([0], [], 3, 0)).assertFalse(); // contains current
-      expect(validateShuffleFuture([1, 1], [], 3, 0)).assertFalse(); // duplicate
       expect(validateShuffleFuture([1], [1], 3, 0)).assertFalse(); // overlaps bag
-      expect(validateShuffleFuture([1, 2], [], 2, 0)).assertFalse(); // longer than n-1
       expect(validateShuffleFuture([], [], 0, -1)).assertFalse(); // empty queue
       expect(validateShuffleFuture([], [], 3, 5)).assertFalse(); // bad current index
+    });
+
+    it('roundTripsRollbackTrajectoryWithCurrentAndRepeatedFuture', 0, () => {
+      const engine = new QueueEngine(5);
+      engine.setQueueSize(3);
+      engine.start(0, true, RepeatMode.ALL);
+      engine.setShuffleOrder([1, 2]); // internal bag [2, 1]
+      expect(engine.next(false)).assertEqual(1);
+      engine.playAt(0);
+      expect(engine.previous()).assertEqual(1);
+      expect(engine.previous()).assertEqual(0);
+      const bag = engine.getBag();
+      const future = engine.getFuture();
+      expect(bag.length).assertEqual(1);
+      expect(bag[0]).assertEqual(2);
+      expect(future.length).assertEqual(2);
+      expect(future[0]).assertEqual(0);
+      expect(future[1]).assertEqual(1);
+
+      const state = new PersistedPlaybackState(
+        sampleSongs(), engine.getCurrentQueueIndex(), 0, RepeatMode.ALL, true, 1.0, bag, true, future);
+      const restoredState = PersistedPlaybackState.fromJson(state.toJson());
+      expect(restoredState !== null).assertTrue();
+      expect(restoredState!.shuffleFuture.length).assertEqual(2);
+      expect(validateShufflePlan(restoredState!.shufflePlan, 3, 0)).assertTrue();
+      expect(validateShuffleFuture(
+        restoredState!.shuffleFuture, restoredState!.shufflePlan, 3, 0)).assertTrue();
+
+      const restored = new QueueEngine(99);
+      restored.setQueueSize(3);
+      restored.start(0, true, RepeatMode.ALL);
+      restored.restoreShufflePlan(restoredState!.shufflePlan, restoredState!.shuffleFuture);
+      expect(restored.getFuture().length).assertEqual(2);
+      expect(restored.getFuture()[0]).assertEqual(0);
+      expect(restored.getFuture()[1]).assertEqual(1);
+      expect(restored.next(false)).assertEqual(engine.next(false));
+      expect(restored.next(false)).assertEqual(engine.next(false));
+      expect(restored.next(false)).assertEqual(engine.next(false));
+    });
+
+    it('restoreKeepsDuplicateAndCurrentFutureEntries', 0, () => {
+      const state = new PersistedPlaybackState(
+        sampleSongs(), 0, 0, RepeatMode.ALL, true, 1.0, [2], true, [1, 1, 0]);
+      const restoredState = PersistedPlaybackState.fromJson(state.toJson());
+      expect(restoredState!.shuffleFuture.length).assertEqual(3);
+      expect(validateShuffleFuture(
+        restoredState!.shuffleFuture, restoredState!.shufflePlan, 3, 0)).assertTrue();
+      const engine = new QueueEngine(99);
+      engine.setQueueSize(3);
+      engine.start(0, true, RepeatMode.ALL);
+      engine.restoreShufflePlan(restoredState!.shufflePlan, restoredState!.shuffleFuture);
+      expect(engine.getFuture().length).assertEqual(3);
+      expect(engine.getFuture()[0]).assertEqual(1);
+      expect(engine.getFuture()[1]).assertEqual(1);
+      expect(engine.getFuture()[2]).assertEqual(0);
+      expect(engine.next(false)).assertEqual(0);
+      expect(engine.next(false)).assertEqual(1);
+      expect(engine.next(false)).assertEqual(1);
+      expect(engine.next(false)).assertEqual(2);
+    });
+
+    it('roundTripsPlayNextOnCurrentTrack', 0, () => {
+      const engine = new QueueEngine(3);
+      engine.setQueueSize(2);
+      engine.start(0, true, RepeatMode.OFF);
+      engine.setShuffleOrder([1]); // bag [1]
+      // "下一首播放" on the current song: future records the current index.
+      engine.applyQueueEdit(0, 0, 0, 2, 0, false);
+      expect(engine.getCurrentQueueIndex()).assertEqual(0);
+      expect(engine.getFuture().length).assertEqual(1);
+      expect(engine.getFuture()[0]).assertEqual(0);
+      expect(engine.getBag().indexOf(0)).assertEqual(-1);
+
+      const state = new PersistedPlaybackState(
+        sampleSongs().slice(0, 2), 0, 0, RepeatMode.OFF, true, 1.0,
+        engine.getBag(), true, engine.getFuture());
+      const restoredState = PersistedPlaybackState.fromJson(state.toJson());
+      expect(restoredState!.shuffleFuture.length).assertEqual(1);
+      expect(restoredState!.shuffleFuture[0]).assertEqual(0);
+      expect(validateShufflePlan(restoredState!.shufflePlan, 2, 0)).assertTrue();
+      expect(validateShuffleFuture(
+        restoredState!.shuffleFuture, restoredState!.shufflePlan, 2, 0)).assertTrue();
+      const restored = new QueueEngine(99);
+      restored.setQueueSize(2);
+      restored.start(0, true, RepeatMode.OFF);
+      restored.restoreShufflePlan(restoredState!.shufflePlan, restoredState!.shuffleFuture);
+      expect(restored.getFuture().length).assertEqual(1);
+      expect(restored.getFuture()[0]).assertEqual(0);
+      expect(restored.next(false)).assertEqual(0);
+      expect(restored.next(false)).assertEqual(1);
+    });
+
+    it('filtersCurrentIndexOutOfPersistedPlan', 0, () => {
+      const filtered = filterPersistedShufflePlan([2, 1, 0], 1);
+      expect(filtered.length).assertEqual(2);
+      expect(filtered[0]).assertEqual(2);
+      expect(filtered[1]).assertEqual(0);
+      expect(filterPersistedShufflePlan([], 0).length).assertEqual(0);
     });
 
     it('nextUpTrackSurvivesPersistAndRestoreWhenBagEmpty', 0, () => {
@@ -190,6 +291,47 @@ export default function shufflePersistenceTest(): void {
       expect(restored.next(false)).assertEqual(engine.next(false)); // future 1
       expect(restored.next(false)).assertEqual(engine.next(false)); // bag top
       expect(restored.next(false)).assertEqual(engine.next(false));
+    });
+
+    it('clearKeepsBackupClearedWhenRetriedByFlush', 0, async () => {
+      const values = new Map<string, string>();
+      const oldPayload = '{"version":1,"entries":{"oldSong":{"lastPlayedAt":1,"skipPoints":0,"skipUpdatedAt":0}}}';
+      values.set('shuffle_taste', oldPayload);
+      values.set('shuffle_taste.bak', oldPayload);
+      let failPrimaryOnce = true;
+      const mocks = new MockKit();
+      mocks.mockProperty(AppPreferences, 'getString',
+        async (key: string, fallback: string): Promise<string> => values.get(key) ?? fallback);
+      mocks.mockProperty(AppPreferences, 'putString',
+        async (key: string, value: string): Promise<void> => {
+          values.set(key, value);
+        });
+      mocks.mockProperty(AppPreferences, 'putStringVerified',
+        async (key: string, value: string): Promise<boolean> => {
+          if (key === 'shuffle_taste' && failPrimaryOnce) {
+            failPrimaryOnce = false;
+            return false;
+          }
+          values.set(key, value);
+          return true;
+        });
+      try {
+        const cleared = await ShuffleTasteRepository.clear();
+        expect(cleared).assertFalse();
+        expect(values.get('shuffle_taste.bak') ?? '').assertEqual('');
+        expect(values.get('shuffle_taste') ?? '').assertEqual(oldPayload);
+
+        ShuffleTasteRepository.flush();
+        for (let i = 0; i < 50 && values.get('shuffle_taste') === oldPayload; i++) {
+          await new Promise<void>((resolve: () => void) => setTimeout(resolve, 10));
+        }
+        const rewritten = values.get('shuffle_taste') ?? '';
+        expect(rewritten !== oldPayload).assertTrue();
+        expect(rewritten.indexOf('oldSong') < 0).assertTrue();
+        expect(values.get('shuffle_taste.bak') ?? '').assertEqual('');
+      } finally {
+        mocks.clearAll();
+      }
     });
   });
 }

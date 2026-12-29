@@ -173,8 +173,10 @@ export function validateShufflePlan(plan: number[], queueSize: number, currentIn
 
 /**
  * Validates the persisted future stack (last element plays next) against the
- * queue and the planned bag: integers within [0, queueSize), no duplicates,
- * never the current track and never overlapping a track already in the bag.
+ * queue and the planned bag. Future is a replay trajectory, not a set: it may
+ * legitimately contain the current track ("play next" on the current song),
+ * repeated indices (rollback traces) and be longer than queueSize - 1. Only
+ * bounds, integrality and non-overlap with the planned bag are enforced.
  */
 export function validateShuffleFuture(
   future: number[],
@@ -185,20 +187,28 @@ export function validateShuffleFuture(
   if (queueSize <= 0 || currentIndex < 0 || currentIndex >= queueSize) {
     return false;
   }
-  if (future.length > queueSize - 1) {
-    return false;
-  }
   const inBag: Set<number> = new Set<number>();
   for (const value of plan) {
     inBag.add(value);
   }
-  const seenFuture: Set<number> = new Set<number>();
   for (const value of future) {
-    if (!Number.isInteger(value) || value < 0 || value >= queueSize ||
-      value === currentIndex || inBag.has(value) || seenFuture.has(value)) {
+    if (!Number.isInteger(value) || value < 0 || value >= queueSize || inBag.has(value)) {
       return false;
     }
-    seenFuture.add(value);
   }
   return true;
+}
+
+/**
+ * Defensive filter used before persisting a planned bag: the saved plan must
+ * never contain the current index, regardless of how the engine reached it.
+ */
+export function filterPersistedShufflePlan(plan: number[], currentIndex: number): number[] {
+  const out: number[] = [];
+  for (const value of plan) {
+    if (value !== currentIndex) {
+      out.push(value);
+    }
+  }
+  return out;
 }

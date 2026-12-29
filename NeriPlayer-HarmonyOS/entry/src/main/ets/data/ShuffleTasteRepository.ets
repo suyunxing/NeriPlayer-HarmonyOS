@@ -52,6 +52,10 @@ export class ShuffleTasteRepository {
   private static revision: number = 0;
   private static persistedRevision: number = 0;
   private static clearGeneration: number = 0;
+  // True from clear() until both the empty backup and the new primary payload
+  // are confirmed written, so a retried save never copies an old primary back
+  // into the backup after the backup was already cleared.
+  private static clearBackupPending: boolean = false;
   private static pendingOps: PendingTasteOp[] = [];
   private static timer: number = -1;
 
@@ -143,6 +147,7 @@ export class ShuffleTasteRepository {
     ShuffleTasteRepository.state = new ShuffleTasteState();
     ShuffleTasteRepository.revision += 1;
     ShuffleTasteRepository.clearGeneration += 1;
+    ShuffleTasteRepository.clearBackupPending = true;
     ShuffleTasteRepository.pendingOps = [];
     return ShuffleTasteRepository.persistSnapshot(true).catch((error: Object): boolean => {
       Logger.warn(`ShuffleTasteRepository.clear failed: ${(error as Error).message}`);
@@ -153,7 +158,8 @@ export class ShuffleTasteRepository {
   /** Immediately flushes any pending taste changes (call on persistNow/background). */
   static flush(): void {
     ShuffleTasteRepository.cancelTimer();
-    if (ShuffleTasteRepository.revision !== ShuffleTasteRepository.persistedRevision) {
+    if (ShuffleTasteRepository.revision !== ShuffleTasteRepository.persistedRevision ||
+      ShuffleTasteRepository.clearBackupPending) {
       ShuffleTasteRepository.persistSnapshot(false).catch((error: Object) => {
         Logger.warn(`ShuffleTasteRepository.flush failed: ${(error as Error).message}`);
       });
@@ -192,7 +198,11 @@ export class ShuffleTasteRepository {
         const targetRev = ShuffleTasteRepository.revision;
         const key = ShuffleTasteRepository.KEY;
         const bakKey = key + ShuffleTasteRepository.BAK_SUFFIX;
-        if (clearBackup) {
+        // A pending clear keeps clearing the backup on every retry: if the
+        // primary write failed after the backup was cleared, flush() must not
+        // copy the old primary back into the backup.
+        const clearBackupNow = clearBackup || ShuffleTasteRepository.clearBackupPending;
+        if (clearBackupNow) {
           if (!(await AppPreferences.putStringVerified(bakKey, ''))) {
             return false;
           }
@@ -207,6 +217,7 @@ export class ShuffleTasteRepository {
         if (!(await AppPreferences.putStringVerified(key, json))) {
           return false;
         }
+        ShuffleTasteRepository.clearBackupPending = false;
         ShuffleTasteRepository.persistedRevision = targetRev;
         return true;
       }

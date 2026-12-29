@@ -10,12 +10,14 @@ import {
   decayedSkip,
   effectiveSkip,
   freshness,
+  DepartureTasteOutcome,
   isBenched,
   isQuickSkip,
   parseTasteState,
   primaryArtistKey,
   pruneTasteState,
   quickSkipThresholdMs,
+  resolveDepartureTasteOutcome,
   serializeTasteState,
   shouldRecordSkip,
   weightFor
@@ -133,6 +135,23 @@ export default function shuffleTasteTest(): void {
       expect(shouldRecordSkip(false, true, 1000, 200000)).assertFalse();
       expect(shouldRecordSkip(true, false, 1000, 200000)).assertFalse();
       expect(shouldRecordSkip(true, true, 45000, 200000)).assertFalse();
+    });
+
+    it('departureOutcomeNeverCountsUnstartedTrackAsPlayed', 0, () => {
+      // Second skip while the previous track is still fading out: the selected
+      // track has not started, so stale 90s progress cannot count as played.
+      expect(resolveDepartureTasteOutcome(true, true, 90000, 200000, false))
+        .assertEqual(DepartureTasteOutcome.SKIP);
+      expect(resolveDepartureTasteOutcome(false, true, 90000, 200000, false))
+        .assertEqual(DepartureTasteOutcome.NONE);
+      expect(resolveDepartureTasteOutcome(true, true, 90000, 200000, true))
+        .assertEqual(DepartureTasteOutcome.PLAYED);
+      expect(resolveDepartureTasteOutcome(true, true, 5000, 200000, true))
+        .assertEqual(DepartureTasteOutcome.SKIP);
+      expect(resolveDepartureTasteOutcome(true, false, 5000, 200000, true))
+        .assertEqual(DepartureTasteOutcome.NONE);
+      expect(resolveDepartureTasteOutcome(false, true, 90000, 200000, true))
+        .assertEqual(DepartureTasteOutcome.PLAYED);
     });
 
     it('artistAndAlbumGroupKeysNormalize', 0, () => {

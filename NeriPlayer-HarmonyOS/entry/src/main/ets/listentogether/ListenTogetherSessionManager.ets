@@ -371,6 +371,7 @@ export class ListenTogetherSessionManager implements ListenTogetherPlaybackDeleg
     this.reconnectAttempt = 0;
     PlayerManager.clearListenTogetherSafetyPause();
     PlayerManager.resetListenTogetherSyncPlaybackRate();
+    PlayerManager.onListenTogetherRoomStateChanged();
     this.roomState = null;
     this.acceptedVersion = -1;
     this.sessionState.connectionState = ListenTogetherConnectionState.DISCONNECTED;
@@ -2199,6 +2200,11 @@ export class ListenTogetherSessionManager implements ListenTogetherPlaybackDeleg
     }
     this.sessionState.baseUrl = baseUrl;
     this.sessionState.roomId = response.roomId;
+    if (previousRoomId !== response.roomId) {
+      // Entering a room disables enhanced shuffle: drop any local plan even
+      // when the room state later matches the local queue/index/mode.
+      PlayerManager.onListenTogetherRoomStateChanged();
+    }
     this.sessionState.userUuid = nextUserUuid;
     this.sessionState.nickname = response.nickname ?? fallbackNickname;
     this.sessionState.role = resolveListenTogetherSessionRole(
@@ -2289,6 +2295,7 @@ export class ListenTogetherSessionManager implements ListenTogetherPlaybackDeleg
     this.clockOffset.reset();
     PlayerManager.clearListenTogetherSafetyPause();
     PlayerManager.resetListenTogetherSyncPlaybackRate();
+    PlayerManager.onListenTogetherRoomStateChanged();
     // Upstream #359: "controller_left" is a normal closure — the notice keeps
     // it, but it must not linger as a session error.
     const closureReason = normalizeListenTogetherRoomClosureReason(reason);
