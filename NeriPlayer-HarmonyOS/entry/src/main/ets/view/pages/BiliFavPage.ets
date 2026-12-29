@@ -10,6 +10,7 @@ import { importPlaylistSelection } from '../components/PlaylistImportActions';
 import { BiliApi } from '../../network/BiliApi';
 import { BiliFavFolderSummary, BiliFavMedia, biliFavMediaToSongItem } from '../../network/BiliFavParser';
 import { PlayerManager } from '../../player/PlayerManager';
+import { resolvePlaylistPlaybackStartIndex } from '../../player/queue/QueueEngine';
 import { Theme } from '../Theme';
 import { AccentScheme } from '../theme/AccentScheme';
 import {
@@ -26,9 +27,6 @@ import { Router } from '../Router';
 import { PlaylistHeader, HeaderPill } from '../components/PlaylistHeader';
 import { HdsNavDestination } from '@kit.UIDesignKit';
 import { subPageTitleBar, SubPageBottomFade, SUB_TITLEBAR_SPACE_VP, SUB_BOTTOM_CLEARANCE_VP } from '../components/HdsSubPage';
-
-/** Upper bound on pages pre-fetched before playback to guard bad continuations. */
-const MAX_AUTO_PLAY_PAGES: number = 50;
 
 /**
  * Bilibili favorite-folder detail: header + paged video list (loads more on
@@ -52,7 +50,6 @@ export struct BiliFavPage {
   @State totalCount: number = 0;
   @State loading: boolean = true;
   @State loadingMore: boolean = false;
-  @State preparingPlay: boolean = false;
   @State loadError: string = '';
   @State importing: boolean = false;
   @State showImportDialog: boolean = false;
@@ -83,7 +80,6 @@ export struct BiliFavPage {
   private page: number = 1;
   private hasMore: boolean = false;
   private seenBvids: Set<string> = new Set();
-  private lastPageError: string = '';
 
   private mediaId(): number {
     const id = Number(this.favParam);
@@ -211,98 +207,37 @@ export struct BiliFavPage {
     this.songs = next;
   }
 
-  /**
-   * Fetches and merges one next page. Caller owns loadingMore/preparingPlay
-   * serialization; failure is reported via return value + lastPageError and
-   * never flips the page into the full-screen loadError state.
-   */
-  private async loadOneMorePage(): Promise<boolean> {
-    if (!this.hasMore) {
-      return true;
+  private async loadMore(): Promise<void> {
+    if (!this.hasMore || this.loadingMore || this.loading) {
+      return;
     }
+    this.loadingMore = true;
     try {
       const next = await BiliApi.getFavFolderPage(this.mediaId(), this.page + 1);
       this.page += 1;
       this.hasMore = next.hasMore;
       this.appendItems(next.items.map((media) => biliFavMediaToSongItem(media)));
-      return true;
     } catch (error) {
-      this.lastPageError = (error as Error).message;
-      return false;
+      const e = error as Error;
+      promptAction.openToast({ message: `加载更多失败：${e.message}` });
     }
+    this.loadingMore = false;
   }
 
-  private async loadMore(): Promise<void> {
-    if (!this.hasMore || this.loadingMore || this.loading || this.preparingPlay) {
-      return;
-    }
-    this.loadingMore = true;
-    try {
-      const ok = await this.loadOneMorePage();
-      if (!ok) {
-        promptAction.openToast({ message: `加载更多失败：${this.lastPageError}` });
-      }
-    } finally {
-      this.loadingMore = false;
-    }
-  }
-
-  /**
-   * Pre-play pagination completion: avoids starting shuffle over only the
-   * first loaded page while later pages stay missing. Bound to playIntent so
-   * leaving the page or starting another action cancels the pending play.
-   * Single-instance (playAll early-returns while preparingPlay is true).
-   */
-  private async ensureAllLoaded(intent: number): Promise<void> {
-    let waits = 0;
-    while (this.loadingMore && this.playIntent.isCurrent(intent) && waits < 40) {
-      await new Promise<void>((resolve) => {
-        setTimeout((): void => resolve(), 50);
-      });
-      waits += 1;
-    }
-    if (!this.playIntent.isCurrent(intent)) {
-      return;
-    }
-    this.preparingPlay = true;
-    try {
-      let fetched = 0;
-      while (this.hasMore && fetched < MAX_AUTO_PLAY_PAGES && this.playIntent.isCurrent(intent)) {
-        // preparingPlay already blocks loadMore(); keep loadingMore for UI spinner only.
-        const ok = await this.loadOneMorePage();
-        if (!this.playIntent.isCurrent(intent)) {
-          return;
-        }
-        if (!ok) {
-          promptAction.openToast({ message: `部分歌曲加载失败，仅播放已加载 ${this.songs.length} 首` });
-          return;
-        }
-        fetched += 1;
-      }
-    } finally {
-      this.loadingMore = false;
-      this.preparingPlay = false;
-    }
-  }
-
-  private async playAll(shuffle: boolean): Promise<void> {
-    if (this.preparingPlay) {
-      return;
-    }
+  private playAll(shuffle: boolean): void {
     if (this.songs.length === 0) {
       promptAction.openToast({ message: '收藏夹为空' });
       return;
     }
+    const startIndex = resolvePlaylistPlaybackStartIndex(
+      this.songs.length,
+      shuffle,
+      Math.floor(Math.random() * this.songs.length)
+    );
     // 新的播放意图：尚未返回的行点击分 P 探测立即失效（旧探测不弹面板/不覆盖播放）。
-    const intent = this.playIntent.next();
-    await this.ensureAllLoaded(intent);
-    if (!this.playIntent.isCurrent(intent)) {
-      return;
-    }
-    const songs = this.songs;
-    const startIndex = PlayerManager.resolveShuffleStartIndex(songs, shuffle);
+    this.playIntent.next();
     PlayerManager.setShuffle(shuffle);
-    PlayerManager.playPlaylist(songs, startIndex);
+    PlayerManager.playPlaylist(this.songs, startIndex);
   }
 
   private openImportDialog(): void {
@@ -402,13 +337,13 @@ export struct BiliFavPage {
                     : `Bilibili · ${this.songs.length} 条`
                 }) {
                   HeaderPill({
-                    label: this.preparingPlay ? '正在加载全部歌曲…' : '全部播放',
+                    label: '全部播放',
                     filled: true,
-                    onTap: (): void => { void this.playAll(false); }
+                    onTap: (): void => this.playAll(false)
                   })
                   HeaderPill({
-                    label: this.preparingPlay ? '正在加载全部歌曲…' : '随机播放',
-                    onTap: (): void => { void this.playAll(true); }
+                    label: '随机播放',
+                    onTap: (): void => this.playAll(true)
                   })
                   HeaderPill({
                     label: '导入',

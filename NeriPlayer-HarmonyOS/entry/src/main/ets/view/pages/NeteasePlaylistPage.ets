@@ -10,6 +10,7 @@ import { importPlaylistSelection } from '../components/PlaylistImportActions';
 import { NeteaseApi } from '../../network/NeteaseApi';
 import { NeteasePlaylistOverview } from '../../network/NeteasePlaylistParser';
 import { PlayerManager } from '../../player/PlayerManager';
+import { resolvePlaylistPlaybackStartIndex } from '../../player/queue/QueueEngine';
 import { Theme } from '../Theme';
 import { AccentScheme } from '../theme/AccentScheme';
 import { SongRow } from '../components/SongRow';
@@ -84,7 +85,11 @@ export struct NeteasePlaylistPage {
       promptAction.openToast({ message: '歌单为空' });
       return;
     }
-    const startIndex = PlayerManager.resolveShuffleStartIndex(overview.songs, shuffle);
+    const startIndex = resolvePlaylistPlaybackStartIndex(
+      overview.songs.length,
+      shuffle,
+      Math.floor(Math.random() * overview.songs.length)
+    );
     PlayerManager.setShuffle(shuffle);
     PlayerManager.playPlaylist(overview.songs, startIndex);
   }

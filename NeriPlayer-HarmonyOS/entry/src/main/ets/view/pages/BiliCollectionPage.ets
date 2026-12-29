@@ -3,7 +3,6 @@
 // commits e95b2ef9 (collection/series archives) and 507c22d7 (uploader
 // write-back for archive lists).
 
-import { promptAction } from '@kit.ArkUI';
 import { SongItem } from '../../model/SongItem';
 import { BiliApi } from '../../network/BiliApi';
 import {
@@ -11,6 +10,7 @@ import {
   biliArchiveItemToSongItem
 } from '../../network/BiliUploaderSpace';
 import { PlayerManager } from '../../player/PlayerManager';
+import { resolvePlaylistPlaybackStartIndex } from '../../player/queue/QueueEngine';
 import { Theme } from '../Theme';
 import { AccentScheme } from '../theme/AccentScheme';
 import {
@@ -27,9 +27,6 @@ import { Router } from '../Router';
 import { PlaylistHeader, HeaderPill } from '../components/PlaylistHeader';
 import { HdsNavDestination } from '@kit.UIDesignKit';
 import { subPageTitleBar, SubPageBottomFade, SUB_TITLEBAR_SPACE_VP, SUB_BOTTOM_CLEARANCE_VP } from '../components/HdsSubPage';
-
-/** Upper bound on pages pre-fetched before playback to guard bad continuations. */
-const MAX_AUTO_PLAY_PAGES: number = 50;
 
 /**
  * Bilibili collection (合集, seasons_archives_list) and series (系列,
@@ -50,7 +47,6 @@ export struct BiliCollectionPage {
   @State headerTitle: string = '';
   @State loading: boolean = true;
   @State loadingMore: boolean = false;
-  @State preparingPlay: boolean = false;
   @State loadError: string = '';
   /** B 站多 P 视频的分 P 选择面板（点击单行视频时按需加载）。 */
   @State partsSheetOpen: boolean = false;
@@ -71,7 +67,6 @@ export struct BiliCollectionPage {
   private hasMore: boolean = false;
   private uploaderName: string = '';
   private uploaderResolved: boolean = false;
-  private lastPageError: string = '';
 
   onSongsChanged(): void {
     this.songsDs.reset(this.songs);
@@ -175,14 +170,11 @@ export struct BiliCollectionPage {
     }
   }
 
-  /**
-   * Fetches and merges one next page without writing full-page loadError
-   * (a failed page > 1 must not replace the loaded list with an error view).
-   */
-  private async loadOneMorePage(): Promise<boolean> {
-    if (!this.hasMore) {
-      return true;
+  private async loadMore(): Promise<void> {
+    if (!this.hasMore || this.loadingMore || this.loading) {
+      return;
     }
+    this.loadingMore = true;
     try {
       if (this.isSeries()) {
         const next = await BiliApi.getSeriesArchives(this.ownerMid(), this.collectionId(), this.page + 1);
@@ -196,78 +188,26 @@ export struct BiliCollectionPage {
         this.appendArchiveItems(next.items);
       }
       this.remapSongs();
-      return true;
     } catch (error) {
-      this.lastPageError = (error as Error).message;
-      return false;
+      const e = error as Error;
+      this.loadError = `加载更多失败：${e.message}`;
     }
+    this.loadingMore = false;
   }
 
-  private async loadMore(): Promise<void> {
-    if (!this.hasMore || this.loadingMore || this.loading || this.preparingPlay) {
-      return;
-    }
-    this.loadingMore = true;
-    try {
-      const ok = await this.loadOneMorePage();
-      if (!ok) {
-        promptAction.openToast({ message: `加载更多失败：${this.lastPageError}` });
-      }
-    } finally {
-      this.loadingMore = false;
-    }
-  }
-
-  /** Pre-play pagination completion bound to the play intent token. */
-  private async ensureAllLoaded(intent: number): Promise<void> {
-    let waits = 0;
-    while (this.loadingMore && this.playIntent.isCurrent(intent) && waits < 40) {
-      await new Promise<void>((resolve) => {
-        setTimeout((): void => resolve(), 50);
-      });
-      waits += 1;
-    }
-    if (!this.playIntent.isCurrent(intent)) {
-      return;
-    }
-    this.preparingPlay = true;
-    try {
-      let fetched = 0;
-      while (this.hasMore && fetched < MAX_AUTO_PLAY_PAGES && this.playIntent.isCurrent(intent)) {
-        // preparingPlay already blocks loadMore(); keep loadingMore for UI spinner only.
-        const ok = await this.loadOneMorePage();
-        if (!this.playIntent.isCurrent(intent)) {
-          return;
-        }
-        if (!ok) {
-          promptAction.openToast({ message: `部分歌曲加载失败，仅播放已加载 ${this.songs.length} 首` });
-          return;
-        }
-        fetched += 1;
-      }
-    } finally {
-      this.loadingMore = false;
-      this.preparingPlay = false;
-    }
-  }
-
-  private async playAll(shuffle: boolean): Promise<void> {
-    if (this.preparingPlay) {
-      return;
-    }
+  private playAll(shuffle: boolean): void {
     if (this.songs.length === 0) {
       return;
     }
+    const startIndex = resolvePlaylistPlaybackStartIndex(
+      this.songs.length,
+      shuffle,
+      Math.floor(Math.random() * this.songs.length)
+    );
     // 新的播放意图：尚未返回的行点击分 P 探测立即失效（旧探测不弹面板/不覆盖播放）。
-    const intent = this.playIntent.next();
-    await this.ensureAllLoaded(intent);
-    if (!this.playIntent.isCurrent(intent)) {
-      return;
-    }
-    const songs = this.songs;
-    const startIndex = PlayerManager.resolveShuffleStartIndex(songs, shuffle);
+    this.playIntent.next();
     PlayerManager.setShuffle(shuffle);
-    PlayerManager.playPlaylist(songs, startIndex);
+    PlayerManager.playPlaylist(this.songs, startIndex);
     Router.push(Router.NOW_PLAYING);
   }
 
@@ -401,13 +341,13 @@ export struct BiliCollectionPage {
                   subtitle: `${this.isSeries() ? '系列' : '合集'} · ${this.totalCount > 0 ? this.totalCount : this.songs.length} 条`
                 }) {
                   HeaderPill({
-                    label: this.preparingPlay ? '正在加载全部歌曲…' : '全部播放',
+                    label: '全部播放',
                     filled: true,
-                    onTap: (): void => { void this.playAll(false); }
+                    onTap: (): void => this.playAll(false)
                   })
                   HeaderPill({
-                    label: this.preparingPlay ? '正在加载全部歌曲…' : '随机播放',
-                    onTap: (): void => { void this.playAll(true); }
+                    label: '随机播放',
+                    onTap: (): void => this.playAll(true)
                   })
                 }
               }

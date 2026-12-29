@@ -12,6 +12,7 @@ import { LocalDirectoryScanner } from '../../data/LocalDirectoryScanner';
 import { LocalMediaScanner } from '../../data/LocalMediaScanner';
 import { stableKeyOf } from '../../model/SongIdentity';
 import { PlayerManager } from '../../player/PlayerManager';
+import { resolvePlaylistPlaybackStartIndex } from '../../player/queue/QueueEngine';
 import { SourceSyncCoordinator } from '../../sourcesync/SourceSyncCoordinator';
 import { NeteaseApi } from '../../network/NeteaseApi';
 import { NeteasePlaylistSummary } from '../../network/NeteasePlaylistParser';
@@ -311,7 +312,11 @@ export struct PlaylistDetailPage {
       promptAction.openToast({ message: '歌单为空' });
       return;
     }
-    const startIndex = PlayerManager.resolveShuffleStartIndex(playlist.songs, shuffle);
+    const startIndex = resolvePlaylistPlaybackStartIndex(
+      playlist.songs.length,
+      shuffle,
+      Math.floor(Math.random() * playlist.songs.length)
+    );
     PlayerManager.setShuffle(shuffle);
     PlayerManager.playPlaylist(playlist.songs, startIndex);
   }

@@ -58,19 +58,9 @@ export interface PrimeNextInput {
    * likely expire before the advance fires.
    */
   nextOfflineAvailable: boolean;
-  /**
-   * Enhanced (taste-weighted) shuffle is active: cycle order depends on taste
-   * metadata and refill timing, so the clone-based peek must not drive gapless
-   * priming. Optional to preserve existing callers and tests.
-   */
-  enhancedShuffleActive?: boolean;
 }
 
 export function shouldPrimeNext(input: PrimeNextInput): boolean {
-  if (input.enhancedShuffleActive === true) {
-    // Weighted plans are regenerated/refilled with live metadata; do not prime.
-    return false;
-  }
   if (input.repeatMode === RepeatMode.ONE) {
     // Track end replays the same source; there is nothing to hand over.
     return false;
