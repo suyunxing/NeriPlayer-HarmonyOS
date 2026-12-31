@@ -165,6 +165,10 @@
       "value": "绑定来源"
     },
     {
+      "name": "bili_play_partial",
+      "value": "未能加载全部歌曲，仅播放已加载 %d 首"
+    },
+    {
       "name": "playlist_merge_action",
       "value": "合并"
     }

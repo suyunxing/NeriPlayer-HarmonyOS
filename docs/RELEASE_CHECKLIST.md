@@ -301,7 +301,7 @@ AppScope/resources/base/profile/configuration.json
 ### 8.2 约束与注意
 
 - 最低系统要求 API 26（工程 2026-09-07 迁移），INSTALL.md 与 Release 正文均已注明。
-- 标签仅接受 `vX.Y.Z`、`vX.Y.0-beta.N`、`vX.Y.0-rc.N`，数字不带前导零，N 从 1 开始。流水线按已发布的 GitHub Releases 检查同一版本线的阶段、序号和补丁前序；是否含新功能仍须按实际差异审查。
+- 标签仅接受 `vX.Y.Z`、`vX.Y.0-beta.N`、`vX.Y.0-rc.N`，数字不带前导零，N 从 1 开始。标签推送与手动补跑共用发布队列，从版本校验到上传串行执行。流水线按已发布的 GitHub Releases 检查同一版本线的阶段、序号和补丁前序；是否含新功能仍须按实际差异审查。
 - 工具链与 CI 同源：`ErBWs/setup-ohos@v2` version `26.0.0.821`（API 26），升级工具链时两个 workflow 同步改。
 - **仓库已转为 public（2026-10）**：Release 附件公开可下载，无需 collaborator 身份。原「未决策前维持私有」已作废；公开分发同时意味着 §5.3 的第三方音源条款风险由接收人自担，Release 正文已注明。
 - 该通道与上架 AppGallery 正式发布（§5 合规清单）互不影响：前者面向开发者侧载，后者仍走 AGC 审核流程。

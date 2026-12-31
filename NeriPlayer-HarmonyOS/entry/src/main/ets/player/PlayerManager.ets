@@ -940,8 +940,9 @@ export class PlayerManager {
       return;
     }
     if (PlayerManager.status === PlaybackStatus.COMPLETED) {
+      const selection = PlayerManager.trackSelectionToken;
       await PlayerManager.seekTo(0, source);
-      await PlayerManager.resumeIfPrepared();
+      await PlayerManager.resumeIfPrepared(selection);
     }
   }
 
@@ -2690,10 +2691,8 @@ export class PlayerManager {
         // un-ducking at the same time and owns its own ramp.
         PlayerManager.volumeFader.snapTo(PlayerManager.getTargetVolume());
         if (player !== null && PlayerManager.status === PlaybackStatus.PAUSED) {
-          player.play().catch((error: Object) => {
-            const e = error as Error;
-            Logger.warn(`resume after focus regain failed: ${e.message}`);
-          });
+          // Focus recovery still lets stateChange publish the transport state.
+          PlayerManager.resumeIfPrepared(PlayerManager.trackSelectionToken, false);
         }
         break;
       default:
@@ -2766,13 +2765,21 @@ export class PlayerManager {
     PlayerManager.waitingReject = null;
   }
 
-  private static async resumeIfPrepared(): Promise<void> {
+  private static async resumeIfPrepared(selection: number, publishImmediately: boolean = true): Promise<void> {
     const player = PlayerManager.player;
-    if (player === null) {
+    if (player === null || selection !== PlayerManager.trackSelectionToken ||
+      selection !== PlayerManager.progressTrackToken || !PlayerManager.playWhenReady) {
       return;
     }
     try {
       await player.play();
+      if (player !== PlayerManager.player || selection !== PlayerManager.trackSelectionToken) {
+        return;
+      }
+      PlayerManager.startedTrackToken = selection;
+      if (!publishImmediately || !PlayerManager.playWhenReady) {
+        return;
+      }
       // Publish immediately: the async stateChange event can lag behind the
       // resolved play() and the UI would keep showing the old status
       // (audit A-20, completed->playing silent transition).
