@@ -58,6 +58,10 @@ export class AVSessionManager {
   private static activated: boolean = false;
   private static generation: number = 0;
 
+  static detachControls(): void {
+    AVSessionManager.controlListener = null;
+  }
+
   static configureCast(events: CastRouteEvents): void {
     AVSessionManager.castEvents = events;
     const route = AVSessionManager.castRoute;
@@ -119,37 +123,39 @@ export class AVSessionManager {
       if (session !== AVSessionManager.session) {
         return;
       }
+      const controls = (): SessionControlListener | null => generation === AVSessionManager.generation ?
+        AVSessionManager.controlListener : null;
       session.on('play', () => {
-        AVSessionManager.controlListener?.onPlay();
+        controls()?.onPlay();
       });
       session.on('pause', () => {
-        AVSessionManager.controlListener?.onPause();
+        controls()?.onPause();
       });
       session.on('stop', () => {
-        AVSessionManager.controlListener?.onStop();
+        controls()?.onStop();
       });
       session.on('playNext', () => {
-        AVSessionManager.controlListener?.onNext();
+        controls()?.onNext();
       });
       session.on('playPrevious', () => {
-        AVSessionManager.controlListener?.onPrevious();
+        controls()?.onPrevious();
       });
       session.on('seek', (time: number) => {
-        AVSessionManager.controlListener?.onSeek(time);
+        controls()?.onSeek(time);
       });
       session.on('setSpeed', (speed: number) => {
-        AVSessionManager.controlListener?.onSpeed(speed);
+        controls()?.onSpeed(speed);
       });
       session.on('setLoopMode', (mode: avSession.LoopMode) => {
         const repeatMode = AVSessionManager.toRepeatMode(mode);
         if (repeatMode !== null) {
-          AVSessionManager.controlListener?.onLoopMode(repeatMode);
+          controls()?.onLoopMode(repeatMode);
         }
       });
       // Registering the command is what makes the control center render an
       // interactive favorite button (unregistered commands are greyed out).
       session.on('toggleFavorite', (assetId: string) => {
-        AVSessionManager.controlListener?.onToggleFavorite(assetId);
+        controls()?.onToggleFavorite(assetId);
       });
       AVSessionManager.activated = true;
       AVSessionManager.republish();
@@ -218,6 +224,7 @@ export class AVSessionManager {
    * ability onDestroy. Safe to call multiple times.
    */
   static async release(): Promise<void> {
+    AVSessionManager.detachControls();
     const session = AVSessionManager.session;
     AVSessionManager.generation++;
     AVSessionManager.activated = false;

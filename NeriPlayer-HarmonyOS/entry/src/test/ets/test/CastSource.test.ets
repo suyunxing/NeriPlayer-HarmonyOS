@@ -1,12 +1,54 @@
 // SPDX-License-Identifier: GPL-3.0
 
 import { describe, expect, it } from '@ohos/hypium';
-import { CAST_LIMIT, CastBody, CastRoute, castRoute } from '../../../main/ets/player/cast/CastSourcePolicy';
+import { BusinessError } from '@kit.BasicServicesKit';
+import {
+  CAST_LIMIT, CastBody, CastReason, CastRoute, castRoute, CastSourceError, CastStage
+} from '../../../main/ets/player/cast/CastSourcePolicy';
 
 export default function castSourceTest(): void {
   describe('CastSource', () => {
     const now = 1700000000000;
     const free = 2 * CAST_LIMIT;
+
+    it('retainsOnlyStructuredFailureAcrossCacheAndResolve', 0, () => {
+      const raw = new Error('https://example.org/private?token=x Cookie: secret /data/private') as BusinessError;
+      raw.code = 2300028;
+      const request = CastSourceError.from(raw, CastStage.REQUEST, CastReason.TRANSPORT);
+      const result = CastSourceError.from(request, CastStage.RESOLVE, CastReason.UNAVAILABLE);
+      expect(result.message).assertEqual('cast source unavailable');
+      expect(result.diagnostic()).assertEqual('Cast source failed stage=cache_request reason=transport code=2300028');
+      expect(new CastSourceError(CastStage.RESOLVE, CastReason.UNSUPPORTED).diagnostic())
+        .assertEqual('Cast source failed stage=resolve reason=unsupported');
+    });
+
+    it('dropsInvalidStatusAndBusinessCodes', 0, () => {
+      for (const value of [0, -1, 403.5, Number.NaN, Number.POSITIVE_INFINITY, 2147483648]) {
+        expect(new CastSourceError(CastStage.STORAGE, CastReason.WRITE, value).code).assertEqual(0);
+      }
+      for (const status of [99, 600, 2300028, Number.NaN, 404.5]) {
+        expect(new CastSourceError(CastStage.RESPONSE, CastReason.STATUS, status).diagnostic())
+          .assertEqual('Cast source failed stage=response reason=status');
+      }
+    });
+
+    it('distinguishesStorageFailuresFromRejectedResponses', 0, () => {
+      const full = new CastBody();
+      expect(full.headers('audio/mp4', 128, '', 128)).assertFalse();
+      expect(full.failure?.diagnostic()).assertEqual('Cast source failed stage=storage reason=space');
+      const bad = new CastBody();
+      expect(bad.headers('text/html; private', 128, '', free)).assertFalse();
+      expect(bad.failure?.diagnostic()).assertEqual('Cast source failed stage=response reason=headers');
+      const body = new CastBody();
+      expect(body.headers('audio/mp4', 128, '', free)).assertTrue();
+      expect(body.complete(403, 0)).assertFalse();
+      expect(body.failure?.diagnostic()).assertEqual('Cast source failed stage=response reason=status code=403');
+      expect(body.complete(200, 0)).assertFalse();
+      expect(body.failure?.stage).assertEqual(CastStage.RESPONSE);
+      expect(body.accept(128)).assertTrue();
+      expect(body.complete(200, 127)).assertFalse();
+      expect(body.failure?.stage).assertEqual(CastStage.STORAGE);
+    });
 
     it('routesByFinalCdnIncludingFallback', 0, () => {
       expect(castRoute('https://m7.music.126.net/x.mp3', now, false)).assertEqual(CastRoute.DIRECT);

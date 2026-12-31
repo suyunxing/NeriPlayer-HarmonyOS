@@ -642,8 +642,13 @@ export struct NowPlayingPage {
           content: this.castPhase === 'connecting' || this.castPhase === 'preparing' ?
             $r('app.string.cast_cancel_prepare') : $r('app.string.cast_return_local')
         }).onClick(() => {
+          const connecting = this.castPhase === 'connecting' && !PlayerManager.isCasting();
           const stop = this.castPhase === 'preparing' ? PlayerManager.cancelCast() : PlayerManager.returnFromCast();
-          stop.catch(() => {
+          stop.then((disconnected: boolean): void => {
+            if (connecting && !disconnected) {
+              this.getUIContext().getPromptAction().showToast({ message: $r('app.string.cast_cancel_pending') });
+            }
+          }).catch(() => {
             this.getUIContext().getPromptAction().showToast({ message: $r('app.string.cast_error') });
           });
         })

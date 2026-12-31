@@ -1,10 +1,113 @@
 // SPDX-License-Identifier: GPL-3.0
 
 import { describe, expect, it } from '@ohos/hypium';
+import { SystemCastRouteState } from '../../../main/ets/player/cast/SystemCastRouteState';
 import { SystemCastPolicy } from '../../../main/ets/player/cast/SystemCastPolicy';
 
 export default function systemCastTest(): void {
   describe('SystemCastPolicy', () => {
+    it('replacementLostBeforeDeliveryDisconnectsOldHostExactlyOnce', 0, () => {
+      const route = new SystemCastRouteState();
+      expect(route.settle(route.acquire('A'))).assertTrue();
+      const b = route.acquire('B');
+      expect(route.disconnect('B')).assertTrue();
+      expect(route.pending()).assertFalse();
+      expect(route.settle(b)).assertFalse();
+      expect(route.disconnect('A')).assertFalse();
+      expect(route.disconnect('B')).assertFalse();
+      expect(route.active()).assertFalse();
+    });
+
+    it('firstAcquisitionDisconnectDoesNotNotifyOrAcceptLateController', 0, () => {
+      const route = new SystemCastRouteState();
+      const first = route.acquire('B');
+      expect(route.disconnect('B')).assertFalse();
+      const retry = route.acquire('B');
+      expect(route.settle(first)).assertFalse();
+      expect(route.settle(retry)).assertTrue();
+      expect(route.disconnect('B')).assertTrue();
+    });
+
+    it('oldDisconnectDoesNotCancelReplacementOrAllowDuplicateAcquisition', 0, () => {
+      const route = new SystemCastRouteState();
+      route.settle(route.acquire('A'));
+      expect(route.connecting('B')).assertTrue();
+      expect(route.connecting('B')).assertFalse();
+      expect(route.acquire('B', true)).assertEqual(0);
+      const b = route.acquire('B');
+      expect(route.acquire('B')).assertEqual(0);
+      expect(route.disconnect('A')).assertTrue();
+      expect(route.pending()).assertTrue();
+      expect(route.settle(b)).assertTrue();
+      expect(route.disconnect('A')).assertFalse();
+      expect(route.acquire('B', true)).assertEqual(0);
+      expect(route.disconnect('B')).assertTrue();
+    });
+
+    it('candidateLossKeepsHostButConfirmedReplacementSupersedesIt', 0, () => {
+      const route = new SystemCastRouteState();
+      route.settle(route.acquire('A'));
+      route.connecting('B');
+      expect(route.disconnect('B')).assertFalse();
+      expect(route.tracks('A')).assertTrue();
+      expect(route.settle(route.acquire('B'))).assertTrue();
+      expect(route.disconnect('A')).assertFalse();
+      expect(route.local()).assertTrue();
+      expect(route.local()).assertFalse();
+    });
+
+    it('thirdDeviceInvalidatesAcquisitionEvenBeforeItsConnectedEvent', 0, () => {
+      const route = new SystemCastRouteState();
+      route.settle(route.acquire('A'));
+      const b = route.acquire('B');
+      route.connecting('C');
+      expect(route.settle(b)).assertFalse();
+      expect(route.acquire('B')).assertEqual(0);
+      const c = route.acquire('C');
+      expect(route.disconnect('B')).assertFalse();
+      expect(route.settle(c)).assertTrue();
+      expect(route.disconnect('A')).assertFalse();
+      expect(route.disconnect('C')).assertTrue();
+    });
+
+    it('stopDuringHandoffInvalidatesAcquisitionAndAcceptsLocalConfirmation', 0, () => {
+      const route = new SystemCastRouteState();
+      route.settle(route.acquire('A'));
+      const b = route.acquire('B');
+      const stop = route.stop();
+      expect(route.stop()).assertEqual(0);
+      expect(route.settle(b)).assertFalse();
+      expect(route.local()).assertTrue();
+      expect(route.active()).assertFalse();
+      expect(route.acquire('B')).assertEqual(0);
+      expect(route.settle(route.acquire('C'))).assertTrue();
+      expect(route.finishStop(stop)).assertFalse();
+      expect(route.disconnect('C')).assertTrue();
+    });
+
+    it('failedAcquisitionStillAllowsHostStopAndDisconnectConfirmation', 0, () => {
+      const route = new SystemCastRouteState();
+      const request = route.acquire('B');
+      expect(route.settle(request)).assertTrue(); // failed() also waits for stop confirmation
+      expect(route.pending()).assertFalse();
+      const stop = route.stop();
+      expect(route.stoppingAt(stop)).assertTrue();
+      expect(route.finishStop(stop)).assertTrue();
+      expect(route.disconnect('B')).assertTrue();
+      expect(route.active()).assertFalse();
+    });
+
+    it('localSnapshotCancelsAcquisitionButDoesNotPromoteOrCancelCandidate', 0, () => {
+      const route = new SystemCastRouteState();
+      route.connecting('A');
+      expect(route.local()).assertFalse();
+      expect(route.pending()).assertTrue();
+      const a = route.acquire('A');
+      expect(route.local()).assertFalse();
+      expect(route.settle(a)).assertFalse();
+      expect(route.active()).assertFalse();
+    });
+
     it('filterRequiresBothSongAndEligibility', 0, () => {
       expect(SystemCastPolicy.filter(false, true)).assertEqual(0);
       expect(SystemCastPolicy.filter(true, false)).assertEqual(0);

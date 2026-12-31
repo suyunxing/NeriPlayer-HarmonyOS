@@ -5,7 +5,21 @@ import { CastHost, CastLease, CastPlaybackCoordinator, CastTrack } from '../../.
 import { CastEvents, CastItem, CastPort, CastState } from '../../../main/ets/player/cast/CastTypes';
 import { QueueEngine } from '../../../main/ets/player/queue/QueueEngine';
 import { RepeatMode } from '../../../main/ets/player/PlaybackConstants';
-import { SleepTimer } from '../../../main/ets/player/SleepTimer';
+import { SleepTimer, TickScheduler } from '../../../main/ets/player/SleepTimer';
+
+class ManualClock implements TickScheduler {
+  now: number = 0;
+  tick: () => void = (): void => {};
+
+  schedule(callback: () => void, intervalMs: number): number {
+    this.tick = callback;
+    return 1;
+  }
+
+  cancel(id: number): void {
+    this.tick = (): void => {};
+  }
+}
 
 class Gate {
   open: () => void = (): void => {};
@@ -65,6 +79,8 @@ class Rig {
   playing: boolean = false;
   phase: string = '';
   progress: number = -1;
+  confirmed: number = -1;
+  rejectStop: boolean = false;
   listened: number = 0;
   localStarts: number = 0;
   drops: number = 0;
@@ -75,18 +91,26 @@ class Rig {
   queue: QueueEngine = new QueueEngine(41);
   sleep: SleepTimer = new SleepTimer(() => 0, undefined, () => {});
 
-  constructor(silence: Promise<void> = Promise.resolve()) {
+  constructor(silence: Promise<void> = Promise.resolve(), clock?: ManualClock) {
     this.queue.setQueueSize(4);
     this.queue.start(0, true, RepeatMode.ALL);
     const host: CastHost = {
       valid: (selection: number): boolean => !this.blocked,
       cancelSource: (): void => {},
-      stopRoute: async (): Promise<void> => { this.stops++; },
+      stopRoute: async (): Promise<void> => {
+        this.stops++;
+        if (this.rejectStop) {
+          throw new Error('stop failed');
+        }
+      },
       phase: (name: string): void => { this.phase = name; },
       capabilities: (): void => {},
       playback: (value: boolean): void => { this.playing = value; },
-      progress: (ms: number, duration: number, rate: number, credit: number): void => {
+      progress: (ms: number, duration: number, rate: number, credit: number, confirmed: boolean): void => {
         this.progress = ms;
+        if (confirmed) {
+          this.confirmed = ms;
+        }
         this.listened += credit;
       },
       skip: (delta: number): void => { this.queue.next(false); },
@@ -103,7 +127,8 @@ class Rig {
       },
       problem: (kind: string): void => { this.error = kind; }
     };
-    this.cast = new CastPlaybackCoordinator(host);
+    this.cast = clock === undefined ? new CastPlaybackCoordinator(host) :
+      new CastPlaybackCoordinator(host, (): number => clock.now, clock);
     this.cast.attach('test', this.port, silence);
   }
 
@@ -129,6 +154,69 @@ class Rig {
 
 export default function castPlaybackTest(): void {
   describe('CastPlayback', () => {
+    it('speedOnlyReportRebasesWithoutChangingConfirmedPosition', 0, async () => {
+      const clock = new ManualClock();
+      const r = new Rig(Promise.resolve(), clock);
+      await r.cast.select(r.track(), true);
+      r.port.events?.state({ playing: true, position: 0 });
+      await drain();
+      clock.now = 1000;
+      r.port.events?.state({ speed: 2 });
+      await drain();
+      expect(r.progress).assertEqual(1000);
+      clock.now = 1500;
+      clock.tick();
+      expect(r.progress).assertEqual(2000);
+      expect(r.confirmed).assertEqual(0);
+      r.cast.disconnected();
+      expect(r.progress).assertEqual(0);
+    });
+    it('speedChangesStayBoundedAndNewPositionWins', 0, async () => {
+      const clock = new ManualClock();
+      const r = new Rig(Promise.resolve(), clock);
+      await r.start();
+      clock.now = 4000;
+      r.port.events?.state({ speed: 2 });
+      await drain();
+      clock.now = 5500;
+      r.port.events?.state({ speed: 0.5 });
+      await drain();
+      expect(r.progress).assertEqual(14800);
+      expect(r.confirmed).assertEqual(8800);
+      clock.now = 6000;
+      r.port.events?.state({ speed: 1.5, position: 30000 });
+      await drain();
+      clock.now = 6500;
+      clock.tick();
+      expect(r.progress).assertEqual(30750);
+      expect(r.confirmed).assertEqual(30000);
+      r.cast.disconnected();
+    });
+    it('retiredControllerStopFailureDoesNotPublishToReplacement', 0, async () => {
+      const r = new Rig();
+      await r.start();
+      r.rejectStop = true;
+      const closing = r.cast.dispose();
+      r.phase = 'replacement';
+      r.playing = true;
+      await closing;
+      expect(r.stops).assertEqual(1);
+      expect(r.port.releases).assertEqual(1);
+      expect(r.lease.closes).assertEqual(1);
+      expect(r.phase).assertEqual('replacement');
+      expect(r.playing).assertTrue();
+      expect(r.error).assertEqual('');
+    });
+    it('liveControllerStillReportsUnconfirmedStopOnce', 0, async () => {
+      const r = new Rig();
+      await r.start();
+      r.rejectStop = true;
+      expect(await r.cast.leave(true)).assertFalse();
+      expect(r.phase).assertEqual('failed');
+      expect(r.error).assertEqual('device');
+      expect(r.localStarts).assertEqual(0);
+      r.cast.disconnected();
+    });
     it('waitsForLocalSilenceAndActualRemotePlay', 0, async () => {
       const gate = new Gate();
       const r = new Rig(gate.wait);

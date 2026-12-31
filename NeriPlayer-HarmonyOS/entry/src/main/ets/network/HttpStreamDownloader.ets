@@ -17,6 +17,25 @@ export class StreamDownloadHeaders {
   acceptRanges: boolean = false;
 }
 
+export enum StrictStreamFailure {
+  STATUS,
+  TIMEOUT,
+  TRANSPORT
+}
+
+/** Only numeric metadata crosses the strict transport boundary. */
+export class StrictStreamError extends Error {
+  readonly kind: StrictStreamFailure;
+  readonly code: number;
+
+  constructor(kind: StrictStreamFailure, code: number = 0) {
+    super('stream failed');
+    this.kind = kind;
+    const valid = kind === StrictStreamFailure.STATUS ? code >= 100 && code <= 599 : code > 0 && code <= 2147483647;
+    this.code = Number.isInteger(code) && valid ? code : 0;
+  }
+}
+
 /** Opt-in for whole-file consumers. Legacy resume/probe semantics stay unchanged. */
 export interface StrictStreamOptions {
   deadlineMs: number;
@@ -168,7 +187,8 @@ export class HttpStreamDownloader {
       if (strict !== undefined) {
         options.maxRedirects = 0;
         options.usingCache = false;
-        timer = setTimeout(() => finish(() => reject(new Error('stream timeout'))), strict.deadlineMs);
+        timer = setTimeout(() => finish(() => reject(new StrictStreamError(StrictStreamFailure.TIMEOUT))),
+          strict.deadlineMs);
         strict.bindAbort(() => finish(() => reject(new Error('aborted'))));
       }
       try {
@@ -179,7 +199,7 @@ export class HttpStreamDownloader {
           responseCode = code;
           if (strict !== undefined) {
             if (code !== 200 && code !== 206) {
-              finish(() => reject(new Error('invalid stream status')));
+              finish(() => reject(new StrictStreamError(StrictStreamFailure.STATUS, code)));
             } else if (ended) {
               finish(() => resolve(code));
             }
@@ -194,13 +214,18 @@ export class HttpStreamDownloader {
           finish(() => resolve(code));
         }).catch((error: BusinessError) => {
           if (strict !== undefined) {
-            finish(() => reject(new Error('stream failed')));
+            finish(() => reject(new StrictStreamError(StrictStreamFailure.TRANSPORT, error?.code)));
           } else {
             finish(() => reject(new Error(`HTTP stream failed: code=${error.code} message=${error.message}`)));
           }
         });
       } catch (error) {
-        finish(() => reject(new Error('stream setup failed')));
+        if (strict !== undefined) {
+          const failure = new StrictStreamError(StrictStreamFailure.TRANSPORT, (error as BusinessError)?.code);
+          finish(() => reject(failure));
+        } else {
+          finish(() => reject(new Error('stream setup failed')));
+        }
       }
     });
   }

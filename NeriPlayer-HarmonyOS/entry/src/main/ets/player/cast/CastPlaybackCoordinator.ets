@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0
 
+import { SystemTickScheduler, TickScheduler } from '../SleepTimer';
 import { CastEvents, CastItem, CastPort, CastState } from './CastTypes';
 
 export interface CastLease {
@@ -85,6 +86,10 @@ export class CastPlaybackCoordinator {
   private duration: number = 0;
   private rate: number = 1;
   private anchor: number = 0;
+  private projectedBase: number = 0;
+  private lastSample: number = 0;
+  private readonly nowMs: () => number;
+  private readonly scheduler: TickScheduler;
   private accounted: number = 0;
   private tick: number = -1;
   private watchdog: number = -1;
@@ -97,8 +102,11 @@ export class CastPlaybackCoordinator {
   private releasing: Promise<void> = Promise.resolve();
   private stopTimer: number = -1;
 
-  constructor(host: CastHost) {
+  constructor(host: CastHost, nowMs: () => number = () => Date.now(),
+    scheduler: TickScheduler = new SystemTickScheduler()) {
     this.host = host;
+    this.nowMs = nowMs;
+    this.scheduler = scheduler;
   }
 
   active(): boolean {
@@ -110,7 +118,7 @@ export class CastPlaybackCoordinator {
   }
 
   canSelect(): boolean {
-    return this.link !== null && !this.closing && !this.broken;
+    return this.link !== null && !this.closing && !this.broken && !this.disposed;
   }
 
   private live(c: Connection, generation: number): boolean {
@@ -141,7 +149,7 @@ export class CastPlaybackCoordinator {
         }
       },
       commands: (seek: boolean, speed: boolean): void => {
-        if (this.link !== c) {
+        if (this.link !== c || this.disposed) {
           return;
         }
         c.seek = seek;
@@ -180,7 +188,7 @@ export class CastPlaybackCoordinator {
     this.playing = false;
     this.pending = '';
     this.clearSeek();
-    clearInterval(this.tick);
+    this.scheduler.cancel(this.tick);
     clearTimeout(this.stopTimer);
     clearTimeout(this.watchdog);
     this.tick = -1;
@@ -210,6 +218,7 @@ export class CastPlaybackCoordinator {
     this.selection = track.selection;
     this.duration = track.duration;
     this.position = track.position;
+    this.projectedBase = this.position;
     this.rate = 1;
     this.wanted = wanted;
     c.prepared = false;
@@ -349,23 +358,30 @@ export class CastPlaybackCoordinator {
     } catch (_) {
       return;
     }
-    const now = Date.now();
+    const now = this.nowMs();
     const credit = this.credit(now);
     const ms = value.position;
     if (value.duration !== undefined && value.duration > 0 && Number.isFinite(value.duration)) {
       this.duration = value.duration;
     }
-    if (value.speed !== undefined && value.speed > 0 && Number.isFinite(value.speed)) {
-      this.rate = value.speed;
-    }
     const accepted = ms !== undefined && ms >= 0 && Number.isFinite(ms) &&
       (this.seekTarget < 0 || Math.abs(ms - this.seekTarget) <= 1500);
     if (accepted && ms !== undefined) {
       this.position = this.clamp(ms);
-      this.anchor = now;
+      this.rebase(now);
       this.clearSeek();
     }
     const playing = value.playing;
+    const speed = value.speed;
+    // Only a position sample can update the resume point. Integrate the old
+    // slope before changing it, without extending the five-second horizon.
+    if (!accepted && this.playing && this.seekTarget < 0 && (speed !== undefined || playing === false)) {
+      this.projectedBase = this.projected(now);
+      this.anchor = now;
+    }
+    if (speed !== undefined && speed > 0 && Number.isFinite(speed)) {
+      this.rate = speed;
+    }
     if (playing !== undefined && (this.pending === '' ||
       (playing === this.wanted && playing === (this.pending === 'play')))) {
       const change = playing !== this.playing || this.pending !== '';
@@ -378,16 +394,17 @@ export class CastPlaybackCoordinator {
       }
       if (change) {
         this.anchor = now;
-        clearInterval(this.tick);
+        this.scheduler.cancel(this.tick);
         if (playing) {
-          this.tick = setInterval((): void => this.interpolate(c, gen), 500);
+          this.lastSample = now;
+          this.tick = this.scheduler.schedule((): void => this.interpolate(c, gen), 500);
         }
         this.host.phase('remote', this.device, -1);
         this.host.playback(playing);
       }
     }
     if (accepted || value.speed !== undefined || value.duration !== undefined || credit > 0) {
-      this.host.progress(this.position, this.duration, this.rate, credit, accepted);
+      this.host.progress(accepted ? this.position : this.projected(now), this.duration, this.rate, credit, accepted);
     }
   }
 
@@ -401,19 +418,30 @@ export class CastPlaybackCoordinator {
     return Math.round(this.duration > 0 ? Math.min(ms, this.duration) : ms);
   }
 
+  private rebase(now: number): void {
+    this.projectedBase = this.position;
+    this.anchor = now;
+    this.lastSample = now;
+  }
+
+  private projected(now: number): number {
+    const elapsed = this.playing ? Math.max(0, Math.min(now, this.lastSample + 5000) - this.anchor) : 0;
+    return this.clamp(this.projectedBase + elapsed * this.rate);
+  }
+
   private interpolate(c: Connection, gen: number): void {
     if (!this.live(c, gen) || !this.playing || this.seekTarget >= 0) {
       return;
     }
-    const now = Date.now();
-    const elapsed = Math.max(0, now - this.anchor);
+    const now = this.nowMs();
+    const elapsed = Math.max(0, now - this.lastSample);
     if (elapsed > 5000) {
       if (elapsed % 5000 < 500) {
         void this.query(c, gen);
       }
       return;
     }
-    this.host.progress(this.clamp(this.position + elapsed * this.rate), this.duration, this.rate, this.credit(now), false);
+    this.host.progress(this.projected(now), this.duration, this.rate, this.credit(now), false);
   }
 
   private clearSeek(): void {
@@ -435,6 +463,7 @@ export class CastPlaybackCoordinator {
     if (!c.started && c.item !== null) {
       c.item.position = target;
       this.position = target;
+      this.rebase(this.nowMs());
       this.host.progress(target, this.duration, this.rate, 0, true);
       return Promise.resolve();
     }
@@ -442,7 +471,7 @@ export class CastPlaybackCoordinator {
     this.seekTimer = setTimeout((): void => {
       if (this.live(c, gen) && this.seekVersion === version) {
         this.clearSeek();
-        this.anchor = Date.now();
+        this.rebase(this.nowMs());
         this.host.progress(this.position, this.duration, this.rate, 0, true);
         void this.query(c, gen);
       }
@@ -539,7 +568,9 @@ export class CastPlaybackCoordinator {
     this.invalidate();
     const gen = this.generation;
     const c = this.link;
-    this.host.phase('returning', this.device, -1);
+    if (!this.disposed) {
+      this.host.phase('returning', this.device, -1);
+    }
     this.watchdog = setTimeout((): void => this.stopFailed(gen), 10000);
     const request = (): void => {
       if (this.generation === gen && this.closing && !this.stopRequested) {
@@ -573,9 +604,11 @@ export class CastPlaybackCoordinator {
     this.closing = false;
     this.wanted = false;
     this.broken = true;
-    this.host.phase('failed', this.device, -1);
-    this.host.playback(false);
-    this.host.problem('device');
+    if (!this.disposed) {
+      this.host.phase('failed', this.device, -1);
+      this.host.playback(false);
+      this.host.problem('device');
+    }
     this.settle(false);
   }
 
@@ -598,9 +631,9 @@ export class CastPlaybackCoordinator {
     if (c !== null) {
       this.releasing = c.release();
     }
-    this.host.capabilities(false, false);
-    this.host.phase('local', '', -1);
     if (!this.disposed) {
+      this.host.capabilities(false, false);
+      this.host.phase('local', '', -1);
       this.host.local(this.position, resume, unexpected);
     }
     this.settle(true);

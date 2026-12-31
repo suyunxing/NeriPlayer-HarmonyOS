@@ -1,11 +1,61 @@
 // SPDX-License-Identifier: GPL-3.0
 
+import { BusinessError } from '@kit.BasicServicesKit';
 import { trustedListenTogetherStreamUrl } from '../../listentogether/mapping/ListenTogetherStreamUrlPolicy';
 import { ListenTogetherChannels } from '../../listentogether/protocol/ListenTogetherChannels';
 import { streamHeadersFor } from '../../network/StreamHeaders';
 
 export const CAST_LIMIT: number = 128 * 1024 * 1024;
 const FREE_RESERVE: number = 16 * 1024 * 1024;
+
+export enum CastStage {
+  LOCAL = 'local',
+  RESOLVE = 'resolve',
+  REQUEST = 'cache_request',
+  STORAGE = 'storage',
+  RESPONSE = 'response'
+}
+
+export enum CastReason {
+  UNAVAILABLE = 'unavailable',
+  UNSUPPORTED = 'unsupported',
+  TRANSPORT = 'transport',
+  TIMEOUT = 'timeout',
+  STATUS = 'status',
+  HEADERS = 'headers',
+  SIZE = 'size',
+  AUDIO = 'audio',
+  SPACE = 'space',
+  WRITE = 'write',
+  INTERRUPTED = 'interrupted'
+}
+
+/** Never keep the original exception, response text or request metadata. */
+export class CastSourceError extends Error {
+  readonly stage: CastStage;
+  readonly reason: CastReason;
+  readonly code: number;
+
+  constructor(stage: CastStage, reason: CastReason, code: number = 0) {
+    super('cast source unavailable');
+    this.stage = stage;
+    this.reason = reason;
+    const valid = reason === CastReason.STATUS ? code >= 100 && code <= 599 : code > 0 && code <= 2147483647;
+    this.code = Number.isInteger(code) && valid ? code : 0;
+  }
+
+  static from(error: Error | CastSourceError, stage: CastStage, reason: CastReason): CastSourceError {
+    if (error instanceof CastSourceError) {
+      return new CastSourceError(error.stage, error.reason, error.code);
+    }
+    return new CastSourceError(stage, reason, (error as BusinessError)?.code);
+  }
+
+  diagnostic(): string {
+    const suffix = this.code === 0 ? '' : ` code=${this.code}`;
+    return `Cast source failed stage=${this.stage} reason=${this.reason}${suffix}`;
+  }
+}
 
 export enum CastRoute {
   REJECT,
@@ -56,23 +106,32 @@ export class CastBody {
   private expected: number = 0;
   private ranged: boolean = false;
   private received: number = 0;
+  failure: CastSourceError | null = null;
+
+  private reject(stage: CastStage, reason: CastReason, code: number = 0): boolean {
+    this.failure = new CastSourceError(stage, reason, code);
+    return false;
+  }
 
   headers(type: string, length: number, range: string, free: number): boolean {
     const mime = type.split(';')[0].trim().toLowerCase();
     if (this.expected !== 0 || !/^(audio\/(mpeg|mp4|aac|flac|ogg|webm|x-m4a)|video\/mp4|application\/octet-stream)$/.test(mime)) {
-      return false;
+      return this.reject(CastStage.RESPONSE, CastReason.HEADERS);
     }
     if (range.length > 0) {
       const match = /^bytes 0-(\d+)\/(\d+)$/i.exec(range.trim());
       if (match === null || Number(match[1]) + 1 !== Number(match[2]) ||
         (length !== -1 && length !== Number(match[2]))) {
-        return false;
+        return this.reject(CastStage.RESPONSE, CastReason.HEADERS);
       }
       length = Number(match[2]);
       this.ranged = true;
     }
-    if (!Number.isSafeInteger(length) || length <= 0 || length > CAST_LIMIT || !(free >= length + FREE_RESERVE)) {
-      return false;
+    if (!Number.isSafeInteger(length) || length <= 0 || length > CAST_LIMIT) {
+      return this.reject(CastStage.RESPONSE, CastReason.SIZE);
+    }
+    if (!(free >= length + FREE_RESERVE)) {
+      return this.reject(CastStage.STORAGE, CastReason.SPACE);
     }
     this.expected = length;
     return true;
@@ -80,7 +139,7 @@ export class CastBody {
 
   accept(bytes: number): boolean {
     if (bytes < 0 || this.received + bytes > this.expected || this.received + bytes > CAST_LIMIT) {
-      return false;
+      return this.reject(CastStage.RESPONSE, CastReason.SIZE);
     }
     this.received += bytes;
     return true;
@@ -91,6 +150,16 @@ export class CastBody {
   }
 
   complete(code: number, size: number): boolean {
-    return code === (this.ranged ? 206 : 200) && this.expected > 0 && this.received === this.expected && size === this.expected;
+    if (code !== (this.ranged ? 206 : 200)) {
+      return this.reject(CastStage.RESPONSE, CastReason.STATUS, code);
+    }
+    if (this.expected <= 0 || this.received !== this.expected) {
+      return this.reject(CastStage.RESPONSE, CastReason.SIZE);
+    }
+    if (size !== this.expected) {
+      return this.reject(CastStage.STORAGE, CastReason.SIZE);
+    }
+    this.failure = null;
+    return true;
   }
 }

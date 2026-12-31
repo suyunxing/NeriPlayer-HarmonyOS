@@ -5,6 +5,7 @@ import { Logger } from '../../app/Logger';
 import { CastRouteEvents } from './CastTypes';
 import { SystemCastPolicy } from './SystemCastPolicy';
 import { SystemCastPort } from './SystemCastPort';
+import { SystemCastRouteState } from './SystemCastRouteState';
 
 /** Exactly one subscription per active AVSession; ownership of delivered ports passes to the host. */
 export class SystemCastRoute {
@@ -12,13 +13,9 @@ export class SystemCastRoute {
   private events: CastRouteEvents;
   private bound: boolean = false;
   private closed: boolean = false;
-  private deviceId: string = '';
-  private pendingId: string = '';
-  private cancelledId: string = '';
-  private generation: number = 0;
+  private state: SystemCastRouteState = new SystemCastRouteState();
   private query: number = 0;
   private retry: number = -1;
-  private stopping: boolean = false;
   ready: boolean = false;
 
   constructor(session: avSession.AVSession, events: CastRouteEvents) {
@@ -67,7 +64,7 @@ export class SystemCastRoute {
       device.castCategory === avSession.AVCastCategory.CATEGORY_REMOTE);
     if (!remote) {
       // Local/BT transitions are not cast connects or remote disconnects.
-      if ((this.deviceId || this.pendingId) && state === avSession.ConnectionState.STATE_CONNECTED) {
+      if (this.state.active() && state === avSession.ConnectionState.STATE_CONNECTED) {
         void this.refresh();
       }
       return;
@@ -77,9 +74,14 @@ export class SystemCastRoute {
       return;
     }
     if (state === avSession.ConnectionState.STATE_DISCONNECTED) {
-      if (remote.deviceId === this.deviceId || remote.deviceId === this.pendingId) {
-        this.disconnect(remote.deviceId);
-      } else if (!this.deviceId) {
+      if (this.state.tracks(remote.deviceId)) {
+        this.query++;
+        const pending = this.state.pending();
+        this.notifyLoss(pending, this.state.disconnect(remote.deviceId));
+        if (this.state.needsRefresh()) {
+          void this.refresh();
+        }
+      } else if (!this.state.active()) {
         this.query++;
       }
       return;
@@ -87,62 +89,63 @@ export class SystemCastRoute {
     if (!SystemCastPolicy.supports(remote.supportedProtocols)) {
       return;
     }
-    this.query++;
     if (state === avSession.ConnectionState.STATE_CONNECTING) {
-      if (this.stopping || remote.deviceId === this.deviceId || remote.deviceId === this.pendingId) {
-        return;
+      if (this.state.connecting(remote.deviceId)) {
+        this.query++;
+        this.events.connecting(true);
       }
-      this.cancelledId = '';
-      this.pendingId = remote.deviceId;
-      this.events.connecting(true);
     } else if (state === avSession.ConnectionState.STATE_CONNECTED) {
       void this.connect(remote);
     }
   };
 
-  private async connect(device: avSession.DeviceInfo): Promise<void> {
-    if (this.deviceId === device.deviceId || this.stopping || device.deviceId === this.cancelledId) {
+  private async connect(device: avSession.DeviceInfo, snapshot: boolean = false): Promise<void> {
+    const pending = this.state.pending();
+    const token = this.state.acquire(device.deviceId, snapshot);
+    if (!token) {
       return;
     }
-    if (!this.pendingId) {
+    this.query++;
+    clearTimeout(this.retry);
+    if (!pending) {
       this.events.connecting(true);
     }
-    this.pendingId = device.deviceId;
-    this.deviceId = device.deviceId;
-    const generation = ++this.generation;
+    let controller: avSession.AVCastController;
     try {
-      const controller = await this.session.getAVCastController();
-      const port = new SystemCastPort(controller);
-      if (generation !== this.generation || this.stopping) {
-        await port.release();
-        return;
+      controller = await this.session.getAVCastController();
+      if (!controller) {
+        throw new Error('Cast controller unavailable');
       }
-      this.pendingId = '';
-      this.events.connecting(false);
-      this.events.connected(SystemCastPolicy.text(device.deviceName), port);
     } catch {
-      if (generation === this.generation && !this.stopping) {
-        this.pendingId = '';
+      if (this.state.settle(token)) {
+        this.query++;
         this.events.connecting(false);
         this.events.failed();
       }
+      return;
     }
+    const port = new SystemCastPort(controller);
+    if (!this.state.settle(token)) {
+      await port.release();
+      return;
+    }
+    this.query++;
+    this.events.connecting(false);
+    this.events.connected(SystemCastPolicy.text(device.deviceName), port);
   }
 
-  private disconnect(id: string): void {
-    this.query++;
-    clearTimeout(this.retry);
-    this.stopping = false;
-    const pending = this.pendingId === id;
-    if (pending) {
-      this.pendingId = '';
+  private notifyLoss(wasPending: boolean, disconnected: boolean): void {
+    if (!this.state.active()) {
+      clearTimeout(this.retry);
+    }
+    if (wasPending && !this.state.pending()) {
       this.events.connecting(false);
     }
-    if (this.deviceId === id) {
-      this.generation++;
-      this.deviceId = '';
-      if (!pending) {
-        this.events.disconnected();
+    if (disconnected) {
+      this.events.disconnected();
+      // The host resets its phase to local on disconnect, even mid-handoff.
+      if (this.state.pending()) {
+        this.events.connecting(true);
       }
     }
   }
@@ -169,17 +172,13 @@ export class SystemCastRoute {
         device.castCategory === avSession.AVCastCategory.CATEGORY_REMOTE);
       if (remote) {
         // getOutputDevice lists current outputs, not candidate devices. Never promote a pending connection.
-        if (!this.pendingId && remote.deviceId && SystemCastPolicy.supports(remote.supportedProtocols)) {
-          await this.connect(remote);
+        if (remote.deviceId && SystemCastPolicy.supports(remote.supportedProtocols)) {
+          await this.connect(remote, true);
         }
       } else if (devices.some((device: avSession.DeviceInfo) =>
         device.castCategory === avSession.AVCastCategory.CATEGORY_LOCAL)) {
-        if (this.pendingId && this.pendingId === this.cancelledId) {
-          this.disconnect(this.pendingId);
-        }
-        if (this.deviceId) {
-          this.disconnect(this.deviceId);
-        }
+        const pending = this.state.pending();
+        this.notifyLoss(pending, this.state.local());
       }
     } catch {
       if (query === this.query && recheck) {
@@ -194,28 +193,24 @@ export class SystemCastRoute {
   }
 
   async stop(): Promise<void> {
-    if (!this.ready || this.stopping || (!this.pendingId && !this.deviceId)) {
+    if (!this.ready) {
       return;
     }
-    if (this.pendingId) {
-      // Invalidate a controller still being acquired. A late CONNECTED event for
-      // the cancelled device must not silence local playback or reopen the port.
-      this.cancelledId = this.pendingId;
-      this.generation++;
+    const token = this.state.stop();
+    if (!token) {
+      return;
     }
-    this.stopping = true;
-    const generation = this.generation;
+    this.query++;
     try {
       await this.session.stopCasting();
     } catch {
       // A racing disconnect can reject stopCasting. Check actual output in either case.
       Logger.warn('System cast stop request failed');
     }
-    if (generation === this.generation) {
+    if (this.state.stoppingAt(token)) {
       await this.refresh();
     }
-    if (generation === this.generation) {
-      this.stopping = false;
+    if (this.state.finishStop(token)) {
       this.scheduleRefresh();
     }
   }
@@ -223,7 +218,7 @@ export class SystemCastRoute {
   release(): void {
     this.closed = true;
     this.ready = false;
-    this.generation++;
+    this.state.release();
     this.query++;
     clearTimeout(this.retry);
     if (this.bound) {

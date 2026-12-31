@@ -241,6 +241,10 @@
       "value": "取消投播准备"
     },
     {
+      "name": "cast_cancel_pending",
+      "value": "投播尚未断开，请稍后重试"
+    },
+    {
       "name": "cast_error",
       "value": "投播失败，请检查设备和网络后重试"
     },

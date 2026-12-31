@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0
 
 import { fileIo, statfs } from '@kit.CoreFileKit';
+import { Logger } from '../../app/Logger';
 import { buildBiliCookieHeader } from '../../data/auth/BiliAuth';
 import { BiliCookieRepository } from '../../data/auth/BiliCookieRepository';
 import { MusicPlatform } from '../../model/MusicPlatform';
 import { SongItem } from '../../model/SongItem';
-import { HttpStreamDownloader, StreamDownloadHeaders } from '../../network/HttpStreamDownloader';
+import {
+  HttpStreamDownloader, StreamDownloadHeaders, StrictStreamError, StrictStreamFailure
+} from '../../network/HttpStreamDownloader';
 import { streamHeadersFor } from '../../network/StreamHeaders';
 import { StreamResolver } from '../../network/StreamResolver';
 import { closeAudioFile, LocalAudioSource, openAudioFile, openLocalAudioSource } from '../LocalAudioSource';
 import { retrySongUrlResolution } from '../SongUrlResolutionRetry';
-import { CastBody, CastRoute, castRoute } from './CastSourcePolicy';
+import { CastBody, CastReason, CastRoute, castRoute, CastSourceError, CastStage } from './CastSourcePolicy';
 
 export interface CastResource {
   uri: string;
@@ -100,6 +103,7 @@ export class CastSource {
   async resolve(song: SongItem, currentUrl: string, progress: (percent: number) => void): Promise<CastResource> {
     this.cancel();
     const generation = this.generation;
+    let stage = CastStage.LOCAL;
     try {
       const local = await openLocalAudioSource(song);
       if (local !== null) {
@@ -111,8 +115,9 @@ export class CastSource {
       }
       this.check(generation);
       if (song.platform === MusicPlatform.LOCAL) {
-        throw new Error('local audio unavailable');
+        throw new CastSourceError(CastStage.LOCAL, CastReason.UNAVAILABLE);
       }
+      stage = CastStage.RESOLVE;
       let url = currentUrl;
       let route = castRoute(url, Date.now(), true);
       if (route === CastRoute.REJECT) {
@@ -131,9 +136,13 @@ export class CastSource {
       if (route === CastRoute.DIRECT) {
         return new AudioResource(url);
       }
-      if (route !== CastRoute.CACHE || this.directory.length === 0) {
-        throw new Error('unsupported cast source');
+      if (route !== CastRoute.CACHE) {
+        throw new CastSourceError(CastStage.RESOLVE, url.length === 0 ? CastReason.UNAVAILABLE : CastReason.UNSUPPORTED);
       }
+      if (this.directory.length === 0) {
+        throw new CastSourceError(CastStage.STORAGE, CastReason.UNAVAILABLE);
+      }
+      stage = CastStage.REQUEST;
       const resource = await this.cache(url, progress, generation);
       if (generation !== this.generation) {
         resource.close();
@@ -142,7 +151,10 @@ export class CastSource {
       return resource;
     } catch (error) {
       this.check(generation);
-      throw new Error('cast source unavailable');
+      const failure = CastSourceError.from(error as Error, stage,
+        stage === CastStage.REQUEST ? CastReason.TRANSPORT : CastReason.UNAVAILABLE);
+      Logger.warn(failure.diagnostic());
+      throw failure;
     } finally {
       if (generation === this.generation) {
         this.abort = null;
@@ -166,7 +178,7 @@ export class CastSource {
       writer = fileIo.openSync(path, fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
     } catch (error) {
       removeTemporary(path);
-      throw new Error('cast storage unavailable');
+      throw CastSourceError.from(error as Error, CastStage.STORAGE, CastReason.UNAVAILABLE);
     }
     const body = new CastBody();
     let last = -1;
@@ -185,8 +197,14 @@ export class CastSource {
             }
             try {
               if (fileIo.writeSync(writer.fd, chunk) !== chunk.byteLength) {
+                body.failure = new CastSourceError(CastStage.STORAGE, CastReason.WRITE);
                 return false;
               }
+            } catch (error) {
+              body.failure = CastSourceError.from(error as Error, CastStage.STORAGE, CastReason.WRITE);
+              return false;
+            }
+            try {
               const value = body.percent();
               if (last !== value) {
                 last = value;
@@ -194,6 +212,7 @@ export class CastSource {
               }
               return true;
             } catch (error) {
+              body.failure = new CastSourceError(CastStage.REQUEST, CastReason.INTERRUPTED);
               return false;
             }
           }
@@ -203,16 +222,30 @@ export class CastSource {
             this.abort = abort;
           }
         });
+      } catch (error) {
+        // Callback rejection is deliberately generic in the shared downloader.
+        if (body.failure !== null) {
+          throw body.failure;
+        }
+        if (error instanceof StrictStreamError) {
+          if (error.kind === StrictStreamFailure.STATUS) {
+            throw new CastSourceError(CastStage.RESPONSE, CastReason.STATUS, error.code);
+          }
+          if (error.kind === StrictStreamFailure.TIMEOUT) {
+            throw new CastSourceError(CastStage.REQUEST, CastReason.TIMEOUT);
+          }
+        }
+        throw CastSourceError.from(error as Error, CastStage.REQUEST, CastReason.TRANSPORT);
       } finally {
         closeAudioFile(writer);
       }
       this.check(generation);
       if (!body.complete(code, fileIo.statSync(path).size)) {
-        throw new Error('incomplete cast response');
+        throw body.failure ?? new CastSourceError(CastStage.RESPONSE, CastReason.SIZE);
       }
       const reader = openAudioFile(path);
       if (reader === null) {
-        throw new Error('invalid cast audio');
+        throw new CastSourceError(CastStage.RESPONSE, CastReason.AUDIO);
       }
       try {
         progress(100);
@@ -220,11 +253,11 @@ export class CastSource {
         return new AudioResource('', reader, path);
       } catch (error) {
         closeAudioFile(reader.file);
-        throw new Error('cast interrupted');
+        throw new CastSourceError(CastStage.REQUEST, CastReason.INTERRUPTED);
       }
     } catch (error) {
       removeTemporary(path);
-      throw new Error('cast cache failed');
+      throw CastSourceError.from(error as Error, CastStage.STORAGE, CastReason.UNAVAILABLE);
     }
   }
 }
