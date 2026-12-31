@@ -31,10 +31,10 @@ export class CoverColorCacheCore {
     return hit;
   }
 
-  async getOrLoad(coverUrl: string): Promise<string | null> {
+  async getOrLoad(coverUrl: string, retryMiss: boolean = false): Promise<string | null> {
     const key = coverUrl.trim();
     const hit = this.peek(key);
-    if (hit !== undefined) {
+    if (hit !== undefined && !(retryMiss && hit === null)) {
       return hit;
     }
     const pending = this.inFlight.get(key);

@@ -146,6 +146,20 @@ export default function paletteTest(): void {
       expect(calls).assertEqual(1);
     });
 
+    it('allowsOneExplicitSharedRetryWithoutDiscardingPositiveHits', 0, async () => {
+      let calls = 0;
+      const core = new CoverColorCacheCore(async (): Promise<string | null> => {
+        calls++;
+        return calls === 1 ? null : '#24AABE';
+      });
+      expect(await core.getOrLoad('image')).assertNull();
+      expect(await core.getOrLoad('image')).assertNull();
+      const results = await Promise.all([core.getOrLoad('image', true), core.getOrLoad('image', true)]);
+      expect(results.join(',')).assertEqual('#24AABE,#24AABE');
+      expect(await core.getOrLoad('image', true)).assertEqual('#24AABE');
+      expect(calls).assertEqual(2);
+    });
+
     it('peekDoesNotTriggerLoad', 0, () => {
       let calls = 0;
       const core = new CoverColorCacheCore(async (): Promise<string | null> => {

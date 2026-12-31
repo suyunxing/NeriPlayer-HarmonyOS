@@ -25,6 +25,19 @@ const INK = '#142A45';
 const PAPER = '#FFF7E4';
 const GROOVES: number[] = [98, 94, 90, 86, 82, 75, 71, 67, 63, 59, 54];
 
+// Only the two visible pages need to observe the current drag. Avoid copying an entire
+// report and all of its album artwork into every cached Swiper child on each frame.
+@Observed
+export class AnnualChapterFrame {
+  position: number = 0;
+  palette: AnnualPalette;
+
+  constructor(palette: AnnualPalette, position: number) {
+    this.palette = palette;
+    this.position = position;
+  }
+}
+
 @Component
 export struct AnnualChapter {
   @Prop report: AnnualReport = new AnnualReport();
@@ -33,11 +46,10 @@ export struct AnnualChapter {
   @Prop cover: string = '';
   @Prop covers: string[] = [];
   @Prop albums: string[] = [];
-  @Prop slidePosition: number = 0;
+  @ObjectLink frame: AnnualChapterFrame;
   @Prop playableIds: string[] = [];
   @Prop season: number = 0;
   @Prop month: number = 0;
-  @Prop palette: AnnualPalette = new AnnualPalette(PAPER, INK, INK, INK, PAPER);
   select: (index: number) => void = () => {};
   @State private artReady: boolean = false;
   private seasons: AnnualSeason[] = [];
@@ -57,22 +69,22 @@ export struct AnnualChapter {
   @Builder
   private label(text: string) {
     Row({ space: 9 }) {
-      Circle().width(8).height(8).fill(this.palette.mark)
-      Text(text).fontSize(13).fontColor(this.palette.mark).letterSpacing(1.5).fontWeight(FontWeight.Bold)
+      Circle().width(8).height(8).fill(this.frame.palette.mark)
+      Text(text).fontSize(13).fontColor(this.frame.palette.mark).letterSpacing(1.5).fontWeight(FontWeight.Bold)
       Blank()
-      Text(`${this.report.year}`).fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.palette.soft)
+      Text(`${this.report.year}`).fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.frame.palette.soft)
     }.width('100%')
   }
 
   @Builder
   private title(text: string, size: number = 34) {
-    Text(text).fontSize(size).fontWeight(FontWeight.Bolder).fontColor(this.palette.ink)
+    Text(text).fontSize(size).fontWeight(FontWeight.Bolder).fontColor(this.frame.palette.ink)
       .width('100%').wordBreak(WordBreak.BREAK_WORD).maxFontScale(1.4)
   }
 
   @Builder
   private note(text: string) {
-    Text(text).fontSize(15).fontColor(this.palette.soft).width('100%').wordBreak(WordBreak.BREAK_WORD)
+    Text(text).fontSize(15).fontColor(this.frame.palette.soft).width('100%').wordBreak(WordBreak.BREAK_WORD)
   }
 
   @Builder
@@ -83,11 +95,11 @@ export struct AnnualChapter {
           Column() {
             AlbumPrint({ url: this.albums[slot.index], hero: slot.index === 0 })
           }.width(`${slot.size}%`).aspectRatio(1)
-            .rotate({ angle: slot.turn + this.slidePosition * (slot.index % 2 === 0 ? 9 : -7) })
+            .rotate({ angle: slot.turn + this.frame.position * (slot.index % 2 === 0 ? 9 : -7) })
             .position({ x: `${50 + slot.x}%`, y: `${50 + slot.y}%` })
             .markAnchor({ x: '50%', y: '50%' })
-            .translate({ y: sleeveShift(this.slidePosition, slot.index), x: slot.x * Math.abs(this.slidePosition) * 0.27 })
-            .scale({ x: 1 - Math.abs(this.slidePosition) * 0.15, y: 1 - Math.abs(this.slidePosition) * 0.15 })
+            .translate({ y: sleeveShift(this.frame.position, slot.index), x: slot.x * Math.abs(this.frame.position) * 0.27 })
+            .scale({ x: 1 - Math.abs(this.frame.position) * 0.15, y: 1 - Math.abs(this.frame.position) * 0.15 })
         }
       }, (slot: SleeveSlot): string => `${this.kind}-${this.kind === 'months' ? this.month : this.season}-${slot.index}`)
     }.width('100%').height('100%').clip(true).hitTestBehavior(HitTestMode.None)
@@ -103,8 +115,8 @@ export struct AnnualChapter {
         .id(this.artReady ? `annual.art.${this.kind}` : '')
         .onError(() => { this.artReady = false; })
         .onComplete((e) => { this.artReady = (e?.width ?? 0) > 0 && (e?.height ?? 0) > 0; })
-        .scale({ x: 1 + Math.abs(this.slidePosition) * 0.19, y: 1 + Math.abs(this.slidePosition) * 0.19 })
-        .translate({ y: `${-8 * this.slidePosition}%` })
+        .scale({ x: 1 + Math.abs(this.frame.position) * 0.19, y: 1 + Math.abs(this.frame.position) * 0.19 })
+        .translate({ y: `${-8 * this.frame.position}%` })
       if (this.albums.length > 0) {
         this.coverWall()
       }
@@ -126,12 +138,12 @@ export struct AnnualChapter {
   private coverStory() {
     Column({ space: 2 }) {
       Row({ space: 8 }) {
-        Text('NERIPLAYER').letterSpacing(2).fontColor(this.palette.mark).fontSize(13).fontWeight(FontWeight.Bold)
-        Divider().layoutWeight(1).color(this.palette.mark)
-        Text('年度听歌报告').fontColor(this.palette.mark).fontSize(13).fontWeight(FontWeight.Bold)
+        Text('NERIPLAYER').letterSpacing(2).fontColor(this.frame.palette.mark).fontSize(13).fontWeight(FontWeight.Bold)
+        Divider().layoutWeight(1).color(this.frame.palette.mark)
+        Text('年度听歌报告').fontColor(this.frame.palette.mark).fontSize(13).fontWeight(FontWeight.Bold)
       }.width('100%')
       Text(`${this.report.year}`).fontSize(86).letterSpacing(-3).fontWeight(FontWeight.Bolder)
-        .fontColor(this.palette.ink).maxFontScale(1.15)
+        .fontColor(this.frame.palette.ink).maxFontScale(1.15)
       this.title('这一年，听见你', 34)
     }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 23, right: 23 })
     this.scene($rawfile('annual/coast.webp'), 1.34)
@@ -147,9 +159,9 @@ export struct AnnualChapter {
         Circle().width(7).height(7).fill('#DC583C')
       }.width(106)
     }.padding(7).backgroundColor(PAPER).shadow({ radius: 9, color: '#30172848', offsetY: 4 })
-      .rotate({ angle: turn * (1 + Math.abs(this.slidePosition) * 0.7) + this.slidePosition * 5 })
+      .rotate({ angle: turn * (1 + Math.abs(this.frame.position) * 0.7) + this.frame.position * 5 })
       .translate({ x: (index - 1) * (this.report.topTracks.length === 1 ? 0 : 80),
-        y: dy + sleeveShift(this.slidePosition, index === 1 ? 0 : 2) })
+        y: dy + sleeveShift(this.frame.position, index === 1 ? 0 : 2) })
   }
 
   @Builder
@@ -158,7 +170,7 @@ export struct AnnualChapter {
       this.label('听歌时光')
       this.title('这一年，音乐响了')
       Text(this.report.metrics.listenMs ? annualDuration(this.report.metrics.listenMs) : `${this.report.metrics.playCount} 次`)
-        .fontSize(38).fontWeight(FontWeight.Bolder).fontColor(this.palette.mark).maxFontScale(1.35)
+        .fontSize(38).fontWeight(FontWeight.Bolder).fontColor(this.frame.palette.mark).maxFontScale(1.35)
       Stack() {
         if (this.report.topTracks.length > 1) {
           this.photo(0, -13, 8, $rawfile('annual/autumn.webp'))
@@ -186,12 +198,12 @@ export struct AnnualChapter {
     }.width('100%').padding({ left: 23, right: 23 })
     this.scene($rawfile('annual/train.webp'))
     Row() {
-      Text(shortDate(this.report.highlights.streakStart)).fontColor(this.palette.ink).margin({ right: 8 })
-      Circle().width(7).height(7).fill(this.palette.mark)
-      Divider().layoutWeight(1).color(this.palette.mark)
-      Circle().width(7).height(7).fill(this.palette.mark)
-      Text(shortDate(this.report.highlights.streakEnd)).fontColor(this.palette.ink).margin({ left: 8 })
-    }.width('100%').padding({ left: 23, right: 23 }).foregroundColor(this.palette.ink)
+      Text(shortDate(this.report.highlights.streakStart)).fontColor(this.frame.palette.ink).margin({ right: 8 })
+      Circle().width(7).height(7).fill(this.frame.palette.mark)
+      Divider().layoutWeight(1).color(this.frame.palette.mark)
+      Circle().width(7).height(7).fill(this.frame.palette.mark)
+      Text(shortDate(this.report.highlights.streakEnd)).fontColor(this.frame.palette.ink).margin({ left: 8 })
+    }.width('100%').padding({ left: 23, right: 23 }).foregroundColor(this.frame.palette.ink)
   }
 
   @Builder
@@ -199,22 +211,22 @@ export struct AnnualChapter {
     Column({ space: 10 }) {
       this.label(this.report.metrics.listenMs ? '四季 · 收听时长占比' : '四季 · 播放次数占比')
       Text(`${this.seasons[this.season].name}天 · ${this.seasons[this.season].listenMs ? annualDuration(this.seasons[this.season].listenMs) : totals(this.seasons[this.season])}`)
-        .fontSize(27).fontWeight(FontWeight.Bolder).fontColor(this.palette.ink).width('100%')
+        .fontSize(27).fontWeight(FontWeight.Bolder).fontColor(this.frame.palette.ink).width('100%')
     }.width('100%').padding({ left: 23, right: 23 })
     this.scene(seasonArt(this.season), 1.65)
     Column({ space: 12 }) {
       Row({ space: 6 }) {
         ForEach(this.seasons, (item: AnnualSeason, i: number) => {
           Column({ space: 3 }) {
-            Text(item.name).fontSize(14).fontColor(this.season === i ? this.palette.paper : this.palette.ink)
+            Text(item.name).fontSize(14).fontColor(this.season === i ? this.frame.palette.paper : this.frame.palette.ink)
             Text(`${item.percent}%`).fontSize(17).fontWeight(FontWeight.Bold)
-              .fontColor(this.season === i ? this.palette.paper : this.palette.ink).maxFontScale(1.32)
+              .fontColor(this.season === i ? this.frame.palette.paper : this.frame.palette.ink).maxFontScale(1.32)
           }.id(`annual.season.${i}`).padding(8).layoutWeight(1).borderRadius(12)
-            .backgroundColor(this.season === i ? this.palette.ink : this.palette.tint)
+            .backgroundColor(this.season === i ? this.frame.palette.ink : this.frame.palette.tint)
             .enabled(item.month > 0).opacity(item.month > 0 ? 1 : 0.55).onClick(() => this.select(i))
         }, (item: AnnualSeason): string => item.name)
       }.width('100%')
-      Text(this.seasonLine(this.seasons[this.season])).fontSize(15).fontColor(this.palette.soft).width('100%')
+      Text(this.seasonLine(this.seasons[this.season])).fontSize(15).fontColor(this.frame.palette.soft).width('100%')
     }.width('100%').padding({ left: 20, right: 20 })
   }
 
@@ -238,20 +250,20 @@ export struct AnnualChapter {
             Blank()
             Column().width('65%').borderRadius(8)
               .height(row.listenMs ? 12 + 117 * row.listenMs / this.longest : 4)
-              .backgroundColor(i === this.month ? this.palette.mark : (row.listenMs ? this.palette.soft : this.palette.tint))
-              .scale({ y: 1 - Math.abs(this.slidePosition) * (0.36 + i * 0.04), centerY: '100%' })
+              .backgroundColor(i === this.month ? this.frame.palette.mark : (row.listenMs ? this.frame.palette.soft : this.frame.palette.tint))
+              .scale({ y: 1 - Math.abs(this.frame.position) * (0.36 + i * 0.04), centerY: '100%' })
             Text(`${row.month}`).fontSize(12).fontWeight(FontWeight.Bold).maxFontScale(1.25)
-              .fontColor(i === this.month ? this.palette.mark : this.palette.ink)
+              .fontColor(i === this.month ? this.frame.palette.mark : this.frame.palette.ink)
           }.id(`annual.month.${row.month}`).height(164).layoutWeight(1)
             .enabled(row.listenMs > 0).onClick(() => this.select(i))
         }, (row: AnnualMonth): string => `${row.month}`)
       }.width('100%')
       Divider().color('#679FA9')
       Text(`${this.month + 1} 月 · ${annualDuration(this.report.months[this.month].listenMs)}`)
-        .fontSize(23).fontWeight(FontWeight.Bold).fontColor(this.palette.ink).width('100%')
+        .fontSize(23).fontWeight(FontWeight.Bold).fontColor(this.frame.palette.ink).width('100%')
       if (this.report.months[this.month].track) {
         Text(`听得最久：${recordName(this.report.months[this.month].track!)}`)
-          .fontSize(15).fontColor(this.palette.soft).width('100%')
+          .fontSize(15).fontColor(this.frame.palette.soft).width('100%')
       }
     }.width('100%').padding({ left: 21, right: 21 })
     this.scene($rawfile('annual/summer.webp'), 2.55)
@@ -282,12 +294,12 @@ export struct AnnualChapter {
           }, (v: number): string => `${v}`)
           Circle().width('45%').aspectRatio(1).fill(this.accent)
           Circle().width(12).height(12).fill(INK)
-        }.width(178).height(178).translate({ x: 51 - 78 * Math.abs(this.slidePosition), y: -12 * this.slidePosition })
-          .rotate({ angle: this.slidePosition * 95 })
+        }.width(178).height(178).translate({ x: 51 - 78 * Math.abs(this.frame.position), y: -12 * this.frame.position })
+          .rotate({ angle: this.frame.position * 95 })
         Column() {
           this.sleeve(this.cover, $rawfile('annual/flight.webp'), 166)
-        }.padding(7).backgroundColor(PAPER).rotate({ angle: -7 + this.slidePosition * 12 })
-          .translate({ x: -38, y: 22 * this.slidePosition })
+        }.padding(7).backgroundColor(PAPER).rotate({ angle: -7 + this.frame.position * 12 })
+          .translate({ x: -38, y: 22 * this.frame.position })
           .shadow({ radius: 15, color: '#55000000', offsetY: 8 })
       }.width('100%').height(228)
       this.title(this.report.topTracks[0].title || '未命名歌曲', 33)
@@ -315,12 +327,12 @@ export struct AnnualChapter {
         }.layoutWeight(1)
       }.width('100%').margin({ top: 10, bottom: 12 })
       ForEach(this.report.topArtists, (item: AnnualArtist, i: number) => {
-        Divider().color(this.palette.tint)
+        Divider().color(this.frame.palette.tint)
         Row({ space: 12 }) {
-          Text(`0${i + 1}`).fontSize(14).fontColor(this.palette.mark)
-          Text(item.name).fontSize(16).fontColor(this.palette.ink).layoutWeight(1).wordBreak(WordBreak.BREAK_WORD)
+          Text(`0${i + 1}`).fontSize(14).fontColor(this.frame.palette.mark)
+          Text(item.name).fontSize(16).fontColor(this.frame.palette.ink).layoutWeight(1).wordBreak(WordBreak.BREAK_WORD)
           Text(item.listenMs ? annualDuration(item.listenMs) : `${item.playCount} 次`)
-            .fontSize(13).fontColor(this.palette.soft).constraintSize({ maxWidth: '44%' })
+            .fontSize(13).fontColor(this.frame.palette.soft).constraintSize({ maxWidth: '44%' })
         }.width('100%')
       }, (item: AnnualArtist, i: number): string => `${i}`)
     }.padding({ left: 23, right: 23 }).width('100%')
@@ -328,11 +340,11 @@ export struct AnnualChapter {
 
   @Builder
   private keywordStory() {
-    Text(`${this.report.year}  /  你的听歌关键词`).fontSize(15).fontColor(this.palette.mark).letterSpacing(3)
+    Text(`${this.report.year}  /  你的听歌关键词`).fontSize(15).fontColor(this.frame.palette.mark).letterSpacing(3)
     Text(annualKeyword(this.report)).fontSize(64).maxFontScale(1.15).letterSpacing(5)
-      .fontWeight(FontWeight.Bolder).fontColor(this.palette.ink)
+      .fontWeight(FontWeight.Bolder).fontColor(this.frame.palette.ink)
     this.scene($rawfile('annual/orbit.webp'), 1.52)
-    Text(annualReason(this.report)).fontSize(17).fontColor(this.palette.ink).textAlign(TextAlign.Center)
+    Text(annualReason(this.report)).fontSize(17).fontColor(this.frame.palette.ink).textAlign(TextAlign.Center)
       .width('100%').padding({ left: 26, right: 26 })
   }
 
@@ -343,9 +355,9 @@ export struct AnnualChapter {
       this.title('这一年的歌单', 30)
       this.note(`${this.report.metrics.trackCount} 首歌 · ${this.report.metrics.activeDays} 个听歌日`)
       ForEach(this.report.topTracks, (row: AnnualTrack, i: number) => {
-        Divider().color(this.palette.tint)
+        Divider().color(this.frame.palette.tint)
         Row({ space: 12 }) {
-          Text(`${i + 1}`.padStart(2, '0')).fontColor(this.palette.mark).fontSize(17).fontWeight(FontWeight.Bold)
+          Text(`${i + 1}`.padStart(2, '0')).fontColor(this.frame.palette.mark).fontSize(17).fontWeight(FontWeight.Bold)
           this.sleeve(this.covers[i] ?? '', seasonArt(i % 4), 41)
           Column({ space: 3 }) {
             this.title(row.title || '未命名歌曲', 16)
@@ -383,8 +395,8 @@ export struct AnnualChapter {
           this.ticketStory()
         }
       }.width('100%').padding({ top: 12, bottom: 12 })
-        .scale({ x: pageScale(this.slidePosition), y: pageScale(this.slidePosition) })
-        .opacity(pageOpacity(this.slidePosition))
+        .scale({ x: pageScale(this.frame.position), y: pageScale(this.frame.position) })
+        .opacity(pageOpacity(this.frame.position))
     }.width('100%').height('100%').backgroundColor(Color.Transparent)
     .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
     .edgeEffect(EdgeEffect.None).scrollBar(BarState.Auto)

@@ -48,8 +48,10 @@ async function sample(source: image.ImageSource): Promise<string | null> {
 export async function annualCoverSeed(url: string): Promise<string | null> {
   try {
     if (url.length <= 8192 && /^https?:\/\//i.test(url)) {
-      const hit = CoverArtColorCache.peek(url);
-      return hit === undefined ? await CoverArtColorCache.getOrLoad(url) : hit;
+      // A failed CDN request must not permanently pin this artwork to the fallback theme.
+      // The report's own single-flight cache limits this to one extra attempt per URL.
+      const hit = await CoverArtColorCache.getOrLoad(url);
+      return hit ?? await CoverArtColorCache.getOrLoad(url, true);
     }
     if (url.length <= 8192 && url.startsWith('file://')) {
       const file = await fs.open(url, fs.OpenMode.READ_ONLY);

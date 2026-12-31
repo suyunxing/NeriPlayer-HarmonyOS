@@ -4,6 +4,10 @@ import { AnnualReport, AnnualTrack } from '../../data/annual/AnnualReport';
 import { coverThumbnailUrl } from '../../util/CoverUrls';
 import { chapterTrack } from './AnnualStory';
 
+export function annualCoverUrl(url: string, size: number = 640): string {
+  return url.includes('?') || url.includes('#') ? url : coverThumbnailUrl(url, size);
+}
+
 /** Keep the artwork tied to the recorded subject, never the fallback audio candidate. */
 export function chapterAlbums(report: AnnualReport, covers: Map<string, string>, kind: string,
   season: number, month: number): string[] {
@@ -39,7 +43,7 @@ export function chapterAlbums(report: AnnualReport, covers: Map<string, string>,
   } else if (kind === 'months' || kind === 'peak' || kind === 'track') {
     add(chapterTrack(report, kind, month));
   }
-  return urls.map((url: string, i: number): string => url.includes('?') ? url : coverThumbnailUrl(url, i ? 384 : 640));
+  return urls.map((url: string, i: number): string => annualCoverUrl(url, i ? 384 : 640));
 }
 
 /** Use the same foreground sleeve as the chapter, not a playback fallback or an unrelated song. */
@@ -52,7 +56,7 @@ export function colourSubject(report: AnnualReport, covers: Map<string, string>,
     for (const row of report.topTracks.slice(0, kind === 'total' ? 3 : 10)) {
       const url = covers.get(row.id);
       if (url) {
-        return url;
+        return annualCoverUrl(url);
       }
     }
     return '';

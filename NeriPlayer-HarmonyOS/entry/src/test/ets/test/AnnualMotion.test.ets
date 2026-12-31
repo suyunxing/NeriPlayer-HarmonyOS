@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from '@ohos/hypium';
 import { annualCursor, pageOffset, pageOpacity, pageScale, sleeveShift } from '../../../main/ets/view/annual/AnnualMotion';
-import { colourSubject } from '../../../main/ets/view/annual/AnnualArtwork';
+import { annualCoverUrl, colourSubject } from '../../../main/ets/view/annual/AnnualArtwork';
 import { AnnualReport, AnnualMonth, AnnualTrack } from '../../../main/ets/data/annual/AnnualReport';
 
 export default function annualMotionTest(): void {
@@ -29,6 +29,13 @@ export default function annualMotionTest(): void {
       expect(pageScale(still)).assertEqual(1);
       expect(pageOpacity(still)).assertEqual(1);
       expect(sleeveShift(still, 0)).assertEqual(0);
+    });
+    it('usesOneThumbnailForTheDisplayAndSeedWithoutChangingQueries', 0, () => {
+      const url = 'https://p1.music.126.net/album.jpg';
+      expect(annualCoverUrl(url)).assertEqual(`${url}?param=640y640`);
+      expect(annualCoverUrl(`${url}?param=384y384`)).assertEqual(`${url}?param=384y384`);
+      expect(annualCoverUrl(`${url}?v=5`)).assertEqual(`${url}?v=5`);
+      expect(annualCoverUrl('file:///art.jpg')).assertEqual('file:///art.jpg');
     });
     it('foregroundTravelsFurtherAndReversesWithFinger', 0, () => {
       expect(sleeveShift(-0.5, 0)).assertEqual(-15);

@@ -7,8 +7,8 @@ import { AnnualSoundtrackSession } from '../../player/annual/AnnualSoundtrackSes
 import { accessibility } from '@kit.AccessibilityKit';
 import { annualCursor, pageOffset } from '../annual/AnnualMotion';
 import { AnnualPalette, paletteFor, coverPalette, transitionPalette } from '../annual/AnnualPalette';
-import { chapterAlbums, colourSubject } from '../annual/AnnualArtwork';
-import { AnnualChapter } from '../annual/AnnualChapter';
+import { annualCoverUrl, chapterAlbums, colourSubject } from '../annual/AnnualArtwork';
+import { AnnualChapter, AnnualChapterFrame } from '../annual/AnnualChapter';
 import { AnnualPoster } from '../annual/AnnualPoster';
 import { AnnualEdition } from '../annual/AnnualEdition';
 import { annualAccent, annualChapters, chapterSongs, chapterTrack, featuredSeason, replaySongs } from '../annual/AnnualStory';
@@ -29,7 +29,9 @@ export struct AnnualReportPage {
   @State private page: number = 0;
   @State private cursor: number = 0;
   @State private motion: boolean = false;
-  @State private tones: AnnualPalette[] = [];
+  private tones: AnnualPalette[] = [];
+  private frames: AnnualChapterFrame[] = [];
+  private tintStep: number = -1;
   private colours: CoverColorCacheCore = new CoverColorCacheCore(annualCoverSeed, 32);
   private subjects: string[] = [];
   private listening: boolean = false;
@@ -116,6 +118,8 @@ export struct AnnualReportPage {
     this.cursor = 0;
     this.subjects = [];
     this.tones = [];
+    this.frames = [];
+    this.tintStep = -1;
     this.colours = new CoverColorCacheCore(annualCoverSeed, 32);
     this.chapters = [];
     this.palette = paletteFor('cover', 0);
@@ -145,7 +149,7 @@ export struct AnnualReportPage {
           }
         }
         this.month = selected;
-        this.covers = edition.report.topTracks.map(row => edition.covers.get(row.id) ?? '');
+        this.covers = edition.report.topTracks.map(row => annualCoverUrl(edition.covers.get(row.id) ?? ''));
         this.chapters = annualChapters(edition.report);
       }
       this.prepareColours();
@@ -164,6 +168,9 @@ export struct AnnualReportPage {
     const season = this.season;
     const kinds = this.chapters;
     this.tones = kinds.map((kind: string): AnnualPalette => paletteFor(kind, season));
+    const enabled = this.motion && this.foreground;
+    this.frames = this.tones.map((tone: AnnualPalette, i: number): AnnualChapterFrame =>
+      new AnnualChapterFrame(tone, pageOffset(i, 0, enabled)));
     this.palette = this.tones[0] ?? paletteFor('cover', 0);
     this.refreshColours();
   }
@@ -201,8 +208,12 @@ export struct AnnualReportPage {
         if (kind === 'track') {
           this.accent = annualAccent(this.report.year, seed);
         }
+        this.tintStep = -1;
         if (this.cursor === index) {
           this.palette = next;
+          this.frames[index].palette = next;
+        } else if (Math.abs(this.cursor - index) >= 1) {
+          this.frames[index].palette = next;
         }
       };
       if (this.cursor === index && this.motion && this.foreground && !this.loading) {
@@ -236,8 +247,25 @@ export struct AnnualReportPage {
     }
     this.cursor = value;
     const from = Math.floor(value);
-    // Both visible pages share one backdrop and ink throughout the gesture, including a cancelled drag.
-    this.palette = transitionPalette(this.tones[from], this.tones[Math.ceil(value)], value - from);
+    const to = Math.ceil(value);
+    // Keep the geometry continuous; only quantize the expensive palette interpolation.
+    const step = Math.round(value * 64);
+    if (step !== this.tintStep) {
+      this.tintStep = step;
+      this.palette = transitionPalette(this.tones[from], this.tones[to], step / 64 - from);
+    }
+    this.paint(from, value);
+    if (to !== from) {
+      this.paint(to, value);
+    }
+  }
+
+  private paint(index: number, value: number): void {
+    const frame = this.frames[index];
+    frame.position = pageOffset(index, value, true);
+    if (frame.palette !== this.palette) {
+      frame.palette = this.palette;
+    }
   }
 
   private settle(index: number): void {
@@ -245,7 +273,14 @@ export struct AnnualReportPage {
       return;
     }
     this.cursor = index;
+    this.tintStep = -1;
     this.palette = this.tones[index];
+    const enabled = this.motion && this.foreground;
+    for (let i = 0; i < this.frames.length; i++) {
+      const frame = this.frames[i];
+      frame.position = pageOffset(i, index, enabled);
+      frame.palette = this.tones[i];
+    }
   }
 
   private visibilityChanged(): void {
@@ -257,7 +292,7 @@ export struct AnnualReportPage {
 
   private coverFor(kind: string): string {
     const row = chapterTrack(this.report, kind);
-    return row ? this.edition.covers.get(row.id) ?? '' : '';
+    return row ? annualCoverUrl(this.edition.covers.get(row.id) ?? '') : '';
   }
 
   private selectPeriod(kind: string, index: number): void {
@@ -355,7 +390,8 @@ export struct AnnualReportPage {
       Row({ space: 4 }) {
         ForEach(this.chapters, (name: string, i: number) => {
           Stack({ alignContent: Alignment.Start }) {
-            Column().width(`${Math.min(1, Math.max(0, this.cursor + 1 - i)) * 100}%`).height(3)
+            Column().width('100%').height(3)
+              .scale({ x: Math.min(1, Math.max(0, this.cursor + 1 - i)), centerX: '0%' })
               .backgroundColor(this.palette.mark)
           }.height(3).borderRadius(2).layoutWeight(1).clip(true).backgroundColor(this.palette.tint)
         }, (name: string): string => name)
@@ -443,8 +479,8 @@ export struct AnnualReportPage {
               AnnualChapter({ report: this.report, kind: kind, accent: this.accent,
                 cover: this.coverFor(kind), covers: this.covers, season: this.season, month: this.month,
                 albums: chapterAlbums(this.report, this.edition.covers, kind, this.season, this.month),
-                palette: this.palette, select: (n: number) => this.selectPeriod(kind, n),
-                slidePosition: pageOffset(i, this.cursor, this.motion && this.foreground), playableIds: this.mapped })
+                frame: this.frames[i], select: (n: number) => this.selectPeriod(kind, n),
+                playableIds: this.mapped })
             }, (kind: string): string => `${this.revision}-${kind}`)
           }.vertical(true).loop(false).autoPlay(false).indicator(false).disableSwipe(!this.opened)
             .id('annual.swiper').layoutWeight(1).width('100%')
