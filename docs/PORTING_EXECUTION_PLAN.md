@@ -235,6 +235,9 @@ fixture 从 Android JVM 测试（`app/src/test/`）摘取**小样本**内嵌进 
 - [x] 资料库和统计页入口、原生纵向故事、独立 AVPlayer 配乐、9:16 海报、显式替换队列重听。无新增清单权限、签名配置、版本或同步协议变更。
   - 证据：Windows / API 26，`hvigorw test --mode module -p product=default -p buildMode=debug --no-daemon`，按 `test_result.txt` 对账：年度 34/34，全量 1442/1484；原始 dev `01e673dcb` 同环境 1408/1450，39 失败和 3 错误逐条相同（含既有统计保留/滚动窗口用例），不宣称全量全绿。`devecocli build --modules entry entry@ohosTest` 构建两份 debug HAP 通过；`devecocli check lint` 0 错误。
   - 设备：Mate 90 Pro API 26 模拟器，`aa test -b com.sc.neriplayer -m entry_test -s unittest OpenHarmonyTestRunner -s class ActsAnnualReportTest -s timeout 30000` 7/7：真实临时 WAV 的播放、静音、退出、抢占和自然结束，前后比对队列、历史和统计；解码 PNG 并验证尺寸与首行歌名区域像素。切换至 `ActsAnnualStoryTest`（超时 40000）1/1：隔离样本空年与往年切换、八章、不可重听和路由退出。附加 `-s annualGallery 1 -s timeout 150000` 后人工点击保存：取消后可重试，成功路径由 PNG 格式/尺寸、图库提交完成和非空资源 URI 判定，断言通过。单次授权不包含重新打开图库文件；不申请长期读取权限。
+- [x] 声音旅行（2026-12-31）：最多十章。九幅原创离线插图用 `$rawfile` 加载；开场和关键词从年榜取不同封面，四季取季内月份代表曲，选月、单日与歌手按自身归档摘要回查。无有效封面时展示风景，不从试听备选曲冒认代表曲。关键词和占比由冻结报告派生，不使用云端分析、不变更统计和归档结构。
+  - Windows API 26：分别 `devecocli build --modules entry` 和 `--modules entry@ohosTest`。同上 `hvigorw test`，年度 42/42（含四季分组、百分比取整、关键词、遮蔽与曲目匹配），全量 1450/1492，沿用上轮 39 个失败及 3 个错误。`devecocli check lint` 无错误。
+  - Mate 90 Pro 模拟器：`ActsAnnualReportTest` 7/7、`ActsAnnualStoryTest` 1/1；后者检查空年切换、封面解码、十章进度、四季与月份切换、关键词及退出。另用临时虚构封面采图对比四季及 7 月→4 月；原模拟图、截图和采图逻辑均不入库。新版分享图验证 PNG 尺寸及标题区域，系统图库授权写入沿用首版证据。在线真实曲库、实体设备及多尺寸仍待复核。
 - [ ] 真机复核：正在播放的主曲接管与恢复、硬件中断、在线/下载源、房间控制、重听正式记账、反复进退 FD 监测；生产入口经过首次引导后的完整走查及横屏、平板、字体缩放仍需实测。现有模拟器证据来自测试模块，不替代真机验证。
 
 ### M1 播放核心补强（对齐「首个可交付垂直切片」，战略计划阶段 2）

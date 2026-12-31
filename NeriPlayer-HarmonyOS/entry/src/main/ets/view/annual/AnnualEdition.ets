@@ -12,6 +12,7 @@ export class AnnualEdition {
   report: AnnualReport = new AnnualReport();
   years: number[] = [];
   archived: boolean = false;
+  covers: Map<string, string> = new Map<string, string>();
   songs: Map<string, SongItem> = new Map<string, SongItem>();
 
   static async load(request: number, cancelled: () => boolean): Promise<AnnualEdition> {
@@ -76,7 +77,11 @@ export class AnnualEdition {
       }
       const id = annualId(key);
       if (wanted.has(id)) {
-        edition.songs.set(id, index.get(key)!);
+        const song = index.get(key)!;
+        edition.songs.set(id, song);
+        if (song.effectiveCoverUrl.trim()) {
+          edition.covers.set(id, song.effectiveCoverUrl.trim());
+        }
         wanted.delete(id);
         if (wanted.size === 0) {
           break;

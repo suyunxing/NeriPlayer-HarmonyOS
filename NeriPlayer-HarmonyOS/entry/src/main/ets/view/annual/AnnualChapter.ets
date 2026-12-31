@@ -1,34 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0
 
 import { accessibility } from '@kit.AccessibilityKit';
-import { Logger } from '../../app/Logger';
-import { annualDuration, AnnualMonth, AnnualReport, AnnualTotals, AnnualTrack } from '../../data/annual/AnnualReport';
+import { AnnualArtist, annualDuration, AnnualMonth, AnnualReport, AnnualTotals, AnnualTrack } from '../../data/annual/AnnualReport';
+import { AnnualSeason, annualKeyword, annualReason, annualSeasons } from './AnnualInsights';
+import { AlbumPrint, arrangeAlbums, SleeveSlot } from './AnnualCoverWall';
+import { AnnualPalette, seasonArt } from './AnnualPalette';
 
-const INK = '#11131F';
-const PAPER = '#FAF8F4';
-const MUTED = '#BCC1D5';
-const GROOVES: number[] = [47, 51, 55, 59, 63, 67, 71, 75, 79, 83, 87, 91];
-
-function dayLabel(day: string): string {
-  return day ? `${Number(day.slice(5, 7))} 月 ${Number(day.slice(8))} 日` : '';
+function shortDate(day: string): string {
+  return `${Number(day.slice(5, 7))} 月 ${Number(day.slice(8))} 日`;
 }
 
-function totalsLabel(row: AnnualTotals): string {
-  if (row.listenMs === 0) {
+function totals(row: AnnualTotals): string {
+  if (!row.listenMs) {
     return `播放 ${row.playCount} 次`;
   }
-  return row.playCount ? `播放 ${row.playCount} 次 · ${annualDuration(row.listenMs)}` : annualDuration(row.listenMs);
+  return row.playCount ? `${row.playCount} 次 · ${annualDuration(row.listenMs)}` : annualDuration(row.listenMs);
 }
 
-function busiestMonth(report: AnnualReport): AnnualMonth {
-  let best = new AnnualMonth();
-  for (const month of report.months) {
-    if (month.listenMs > best.listenMs) {
-      best = month;
-    }
-  }
-  return best;
+function recordName(track: AnnualTrack): string {
+  return track.title ? `《${track.title}》` : '一首未命名的歌';
 }
+
+const INK = '#142A45';
+const PAPER = '#FFF7E4';
+const GROOVES: number[] = [98, 94, 90, 86, 82, 75, 71, 67, 63, 59, 54];
 
 @Component
 export struct AnnualChapter {
@@ -36,245 +31,364 @@ export struct AnnualChapter {
   @Prop kind: string = 'cover';
   @Prop accent: string = '#FFD59A';
   @Prop cover: string = '';
-  @Prop @Watch('updateMotion') active: boolean = false;
+  @Prop covers: string[] = [];
+  @Prop albums: string[] = [];
+  @Prop active: boolean = false;
   @Prop playableIds: string[] = [];
-  @State private moving: boolean = false;
+  @Prop season: number = 0;
+  @Prop month: number = 0;
+  @Prop palette: AnnualPalette = new AnnualPalette(PAPER, INK, INK, INK, PAPER);
+  select: (index: number) => void = () => {};
+  @State private artReady: boolean = false;
+  @State private animate: boolean = false;
+  private seasons: AnnualSeason[] = [];
+  private longest: number = 1;
+  private peakMonth: number = 0;
 
   aboutToAppear(): void {
-    this.updateMotion();
-  }
-
-  // One short highlight sweep on entry. No clock, playback dependency or off-screen loop.
-  private updateMotion(): void {
-    try {
-      this.moving = this.active && !accessibility.isAnimationReduceEnabledSync();
-    } catch {
-      this.moving = false;
-      Logger.warn('annual chapter: reduce motion setting unavailable');
-    }
-  }
-
-  @Builder
-  private eyebrow(label: string) {
-    Text(`${this.report.year}   /   ${label}`)
-      .fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.accent).letterSpacing(2)
-      .textAlign(TextAlign.Center)
-  }
-
-  @Builder
-  private headline(label: string, size: number) {
-    Text(label)
-      .fontColor(PAPER).fontSize(size).fontWeight(FontWeight.Bold)
-      .textAlign(TextAlign.Center).wordBreak(WordBreak.BREAK_WORD).width('100%')
-  }
-
-  @Builder
-  private caption(label: string) {
-    Text(label).fontSize(16).fontColor(MUTED).textAlign(TextAlign.Center).wordBreak(WordBreak.BREAK_WORD)
-  }
-
-  @Builder
-  private record(size: number, artwork: boolean) {
-    Stack() {
-      Column()
-        .width('95%').aspectRatio(1).borderRadius('50%')
-        .sweepGradient({
-          center: ['50%', '50%'],
-          colors: [['#181B2A', 0], ['#34374C', 0.12], ['#191D2D', 0.26],
-            [this.accent, 0.36], ['#30354B', 0.41], ['#151725', 0.53],
-            ['#393B53', 0.69], [this.accent, 0.85], ['#262A42', 0.9], ['#181B2A', 1]]
-        })
-        .rotate({ angle: this.moving ? 0 : -32 })
-        .animation({ duration: this.moving ? 820 : 0, curve: Curve.EaseOut })
-      ForEach(GROOVES, (diameter: number, i: number) => {
-        Circle().width(`${diameter}%`).aspectRatio(1).fill(Color.Transparent)
-          .stroke(i % 3 === 0 ? '#50FFFFFF' : '#80070813').strokeWidth(1)
-      }, (diameter: number): string => `${diameter}`)
-      Circle().width('99%').aspectRatio(1).fill(Color.Transparent).stroke(this.accent).strokeWidth(1).opacity(0.45)
-      Circle().width('43%').aspectRatio(1).fill(this.accent)
-      Text(`${this.report.year}`)
-        .fontSize(26).fontWeight(FontWeight.Bold).fontColor(INK).maxFontScale(1.1)
-        .width('39%').maxLines(1).minFontSize(10).maxFontSize(26).textAlign(TextAlign.Center)
-      if (artwork && this.cover) {
-        Image(this.cover).width('40%').aspectRatio(1).borderRadius('50%').objectFit(ImageFit.Cover)
-          .autoResize(true).draggable(false)
+    this.seasons = annualSeasons(this.report);
+    for (const row of this.report.months) {
+      if (row.listenMs >= this.longest && (!this.peakMonth || row.listenMs > this.longest)) {
+        this.peakMonth = row.month;
+        this.longest = row.listenMs;
       }
     }
-    .width('82%').constraintSize({ maxWidth: size }).aspectRatio(1)
-    .accessibilityLevel('no-hide-descendants')
+    try {
+      this.animate = !accessibility.isAnimationReduceEnabledSync();
+    } catch {
+      this.animate = false;
+    }
+  }
+
+  @Builder
+  private label(text: string) {
+    Row({ space: 9 }) {
+      Circle().width(8).height(8).fill(this.palette.mark)
+      Text(text).fontSize(13).fontColor(this.palette.mark).letterSpacing(1.5).fontWeight(FontWeight.Bold)
+      Blank()
+      Text(`${this.report.year}`).fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.palette.soft)
+    }.width('100%')
+  }
+
+  @Builder
+  private title(text: string, size: number = 34) {
+    Text(text).fontSize(size).fontWeight(FontWeight.Bolder).fontColor(this.palette.ink)
+      .width('100%').wordBreak(WordBreak.BREAK_WORD).maxFontScale(1.4)
+  }
+
+  @Builder
+  private note(text: string) {
+    Text(text).fontSize(15).fontColor(this.palette.soft).width('100%').wordBreak(WordBreak.BREAK_WORD)
+  }
+
+  @Builder
+  private coverWall() {
+    Stack() {
+      ForEach(arrangeAlbums(this.kind, this.albums.length), (slot: SleeveSlot) => {
+        if (slot.index < this.albums.length) {
+          Column() {
+            AlbumPrint({ url: this.albums[slot.index], hero: slot.index === 0 })
+          }.width(`${slot.size}%`).aspectRatio(1)
+            .rotate({ angle: this.active || !this.animate ? slot.turn : 0 })
+            .position({ x: `${50 + slot.x}%`, y: `${50 + slot.y}%` })
+            .markAnchor({ x: '50%', y: '50%' })
+            .scale({ x: this.active || !this.animate ? 1 : 0.78, y: this.active || !this.animate ? 1 : 0.78 })
+            .animation({ duration: this.active && this.animate ? 680 : 0, curve: Curve.EaseOut })
+        }
+      }, (slot: SleeveSlot): string => `${this.kind}-${this.kind === 'months' ? this.month : this.season}-${slot.index}`)
+    }.width('100%').height('100%').clip(true).hitTestBehavior(HitTestMode.None)
+      .accessibilityLevel('no-hide-descendants')
+  }
+
+  @Builder
+  private scene(art: Resource, ratio: number = 1.4) {
+    Stack() {
+      Image(this.kind === 'seasons' ? seasonArt(this.season) :
+        (this.kind === 'months' ? seasonArt(Math.floor(((this.month + 10) % 12) / 3)) : art))
+        .width('100%').height('100%').objectFit(ImageFit.Cover)
+        .id(this.artReady ? `annual.art.${this.kind}` : '')
+        .onError(() => { this.artReady = false; })
+        .onComplete((e) => { this.artReady = (e?.width ?? 0) > 0 && (e?.height ?? 0) > 0; })
+        .scale({ x: this.active || !this.animate ? 1 : 1.1, y: this.active || !this.animate ? 1 : 1.1 })
+        .animation({ duration: this.animate && this.active ? 1200 : 0, curve: Curve.EaseOut })
+      if (this.albums.length > 0) {
+        this.coverWall()
+      }
+    }.width('100%').aspectRatio(ratio).clip(true).accessibilityLevel('no')
+  }
+
+  @Builder
+  private sleeve(url: string, art: Resource, size: number) {
+    Stack() {
+      Image(art).width('100%').height('100%').objectFit(ImageFit.Cover)
+      if (url) {
+        Image(url).width('100%').height('100%').objectFit(ImageFit.Cover).alt(art)
+          .sourceSize({ width: size * 4, height: size * 4 })
+      }
+    }.width(size).height(size).clip(true).accessibilityLevel('no-hide-descendants')
   }
 
   @Builder
   private coverStory() {
-    this.eyebrow('年度听歌报告')
-    this.record(284, true)
-    this.headline('这一年，听见你', 34)
-    this.caption(`${this.report.metrics.activeDays} 个听歌的日子，${this.report.metrics.trackCount} 首歌`)
+    Column({ space: 2 }) {
+      Row({ space: 8 }) {
+        Text('NERIPLAYER').letterSpacing(2).fontColor(this.palette.mark).fontSize(13).fontWeight(FontWeight.Bold)
+        Divider().layoutWeight(1).color(this.palette.mark)
+        Text('年度听歌报告').fontColor(this.palette.mark).fontSize(13).fontWeight(FontWeight.Bold)
+      }.width('100%')
+      Text(`${this.report.year}`).fontSize(86).letterSpacing(-3).fontWeight(FontWeight.Bolder)
+        .fontColor(this.palette.ink).maxFontScale(1.15)
+      this.title('这一年，听见你', 34)
+    }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 23, right: 23 })
+    this.scene($rawfile('annual/coast.webp'), 1.34)
+  }
+
+  @Builder
+  private photo(index: number, turn: number, dy: number, art: Resource) {
+    Column({ space: 6 }) {
+      this.sleeve(this.covers[index] ?? '', art, 110)
+      Row() {
+        Text(`0${index + 1}`).fontColor(INK).fontSize(11).fontWeight(FontWeight.Bold)
+        Blank()
+        Circle().width(7).height(7).fill('#DC583C')
+      }.width(106)
+    }.padding(7).backgroundColor(PAPER).shadow({ radius: 9, color: '#30172848', offsetY: 4 })
+      .rotate({ angle: this.active && this.animate ? turn : 0 })
+      .translate({ x: (index - 1) * (this.report.topTracks.length === 1 ? 0 : 80), y: dy })
+      .animation({ duration: this.animate && this.active ? 750 : 0, curve: Curve.EaseOut })
   }
 
   @Builder
   private totalStory() {
-    this.eyebrow('听歌时光')
-    this.record(198, false)
-    this.caption(`有 ${this.report.metrics.activeDays} 天，留下了听歌记录`)
-    this.headline(this.report.metrics.listenMs > 0 ? annualDuration(this.report.metrics.listenMs) :
-      `播放 ${this.report.metrics.playCount} 次`, 38)
-    this.caption(`共听过 ${this.report.metrics.trackCount} 首歌` +
-      (this.report.metrics.listenMs && this.report.metrics.playCount ? `，播放 ${this.report.metrics.playCount} 次` : ''))
+    Column({ space: 12 }) {
+      this.label('听歌时光')
+      this.title('这一年，音乐响了')
+      Text(this.report.metrics.listenMs ? annualDuration(this.report.metrics.listenMs) : `${this.report.metrics.playCount} 次`)
+        .fontSize(38).fontWeight(FontWeight.Bolder).fontColor(this.palette.mark).maxFontScale(1.35)
+      Stack() {
+        if (this.report.topTracks.length > 1) {
+          this.photo(0, -13, 8, $rawfile('annual/autumn.webp'))
+        }
+        if (this.report.topTracks.length > 2) {
+          this.photo(2, 13, 6, $rawfile('annual/summer.webp'))
+        }
+        if (this.report.topTracks.length > 1) {
+          this.photo(1, 3, -9, $rawfile('annual/flight.webp'))
+        } else {
+          this.photo(0, -6, 0, $rawfile('annual/flight.webp'))
+        }
+      }.height(198).width('100%')
+      this.title(`${this.report.metrics.trackCount} 首歌，${this.report.metrics.activeDays} 天`, 26)
+      this.note(this.report.metrics.playCount ? `从 ${shortDate(this.report.coverage.firstDay)} 到 ${shortDate(this.report.coverage.lastDay)}，共播放 ${this.report.metrics.playCount} 次。` : '这些记录只留下了时长。')
+    }.alignItems(HorizontalAlign.Start).padding({ left: 23, right: 23 }).width('100%')
   }
 
   @Builder
   private streakStory() {
-    this.eyebrow('最长连续收听')
-    this.headline(`连续 ${this.report.highlights.streakDays} 天`, 44)
-    Row({ space: 6 }) {
-      ForEach(GROOVES, (diameter: number) => {
-        Circle().fill(this.accent).layoutWeight(1).aspectRatio(1).opacity(diameter / 100)
-      }, (diameter: number): string => `${diameter}`)
-    }.width('76%').constraintSize({ maxWidth: 300 }).margin({ top: 20, bottom: 20 }).accessibilityLevel('no')
-    this.caption(`从 ${dayLabel(this.report.highlights.streakStart)} 到 ${dayLabel(this.report.highlights.streakEnd)}`)
-    this.headline('每天都有歌作伴', 26)
-  }
-
-  @Builder
-  private wave(peak: AnnualMonth) {
+    Column({ space: 12 }) {
+      this.label('最长连续收听')
+      this.title(`连续 ${this.report.highlights.streakDays} 天`, 44)
+      this.note('一天接着一天，音乐没有缺席。')
+    }.width('100%').padding({ left: 23, right: 23 })
+    this.scene($rawfile('annual/train.webp'))
     Row() {
-      ForEach(this.report.months, (month: AnnualMonth) => {
-        Column({ space: 8 }) {
-          Row({ space: 2 }) {
-            ForEach([0.46, 1, 0.68], (scale: number) => {
-              Column().width('14%').borderRadius(6)
-                .height(4 + 116 * scale * month.listenMs / Math.max(1, peak.listenMs))
-                .backgroundColor(month.listenMs > 0 ? this.accent : '#54586E')
-                .opacity(month.month === peak.month ? 1 : 0.62)
-            }, (scale: number): string => `${scale}`)
-          }.width('100%').height(120).justifyContent(FlexAlign.Center)
-          Text(`${month.month}`).fontColor(month.month === peak.month ? this.accent : MUTED)
-            .fontSize(11).maxFontScale(1.15)
-        }.layoutWeight(1)
-      }, (month: AnnualMonth): string => `${month.month}`)
-    }.width('100%').accessibilityLevel('no-hide-descendants')
+      Text(shortDate(this.report.highlights.streakStart)).fontColor(this.palette.ink).margin({ right: 8 })
+      Circle().width(7).height(7).fill(this.palette.mark)
+      Divider().layoutWeight(1).color(this.palette.mark)
+      Circle().width(7).height(7).fill(this.palette.mark)
+      Text(shortDate(this.report.highlights.streakEnd)).fontColor(this.palette.ink).margin({ left: 8 })
+    }.width('100%').padding({ left: 23, right: 23 }).foregroundColor(this.palette.ink)
   }
 
   @Builder
-  private monthsStory(peak: AnnualMonth) {
-    this.eyebrow('月度声纹')
-    this.headline(`${peak.month} 月，听得最久`, 29)
-    this.caption(annualDuration(peak.listenMs))
-    this.wave(peak)
-    ForEach(this.report.months, (month: AnnualMonth) => {
-      if (month.listenMs > 0 || month.playCount > 0) {
-        Row({ space: 12 }) {
-          Text(`${month.month} 月`).fontSize(15).fontColor(this.accent)
-          Column({ space: 4 }) {
-            Text(totalsLabel(month)).fontSize(15).fontColor(PAPER)
-            if (month.track) {
-              Text(`听得最久：${month.track.title || '未命名歌曲'}`)
-                .fontSize(14).fontColor(MUTED).wordBreak(WordBreak.BREAK_WORD)
-            }
-          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-        }.width('100%').padding({ left: 12, right: 12 })
+  private seasonStory() {
+    Column({ space: 10 }) {
+      this.label(this.report.metrics.listenMs ? '四季 · 收听时长占比' : '四季 · 播放次数占比')
+      Text(`${this.seasons[this.season].name}天 · ${this.seasons[this.season].listenMs ? annualDuration(this.seasons[this.season].listenMs) : totals(this.seasons[this.season])}`)
+        .fontSize(27).fontWeight(FontWeight.Bolder).fontColor(this.palette.ink).width('100%')
+    }.width('100%').padding({ left: 23, right: 23 })
+    this.scene(seasonArt(this.season), 1.65)
+    Column({ space: 12 }) {
+      Row({ space: 6 }) {
+        ForEach(this.seasons, (item: AnnualSeason, i: number) => {
+          Column({ space: 3 }) {
+            Text(item.name).fontSize(14).fontColor(this.season === i ? PAPER : this.palette.ink)
+            Text(`${item.percent}%`).fontSize(17).fontWeight(FontWeight.Bold)
+              .fontColor(this.season === i ? PAPER : this.palette.ink).maxFontScale(1.32)
+          }.id(`annual.season.${i}`).padding(8).layoutWeight(1).borderRadius(12)
+            .backgroundColor(this.season === i ? this.palette.ink : this.palette.tint)
+            .enabled(item.month > 0).opacity(item.month > 0 ? 1 : 0.55).onClick(() => this.select(i))
+        }, (item: AnnualSeason): string => item.name)
+      }.width('100%')
+      Text(this.seasonLine(this.seasons[this.season])).fontSize(15).fontColor(this.palette.soft).width('100%')
+    }.width('100%').padding({ left: 20, right: 20 })
+  }
+
+  private seasonLine(item: AnnualSeason): string {
+    const track = item.track;
+    if (!track) {
+      return `这个季节，${item.month} 月的播放次数最多。`;
+    }
+    return `${item.month} 月听得最久的歌，是${recordName(track)}。`;
+  }
+
+  @Builder
+  private monthStory() {
+    Column({ space: 14 }) {
+      this.label('十二个月的声音')
+      this.title(`${this.peakMonth} 月，听得最久`, 31)
+      this.note('点亮一个月份，看看当时听过的歌。')
+      Row({ space: 2 }) {
+        ForEach(this.report.months, (row: AnnualMonth, i: number) => {
+          Column({ space: 8 }) {
+            Blank()
+            Column().width('65%').borderRadius(8)
+              .height(row.listenMs ? 12 + 117 * row.listenMs / this.longest : 4)
+              .backgroundColor(i === this.month ? '#C4402C' : (row.listenMs ? '#167D91' : '#95B9C5'))
+            Text(`${row.month}`).fontSize(12).fontWeight(FontWeight.Bold).maxFontScale(1.25)
+              .fontColor(i === this.month ? '#AD3422' : this.palette.ink)
+          }.id(`annual.month.${row.month}`).height(164).layoutWeight(1)
+            .enabled(row.listenMs > 0).onClick(() => this.select(i))
+        }, (row: AnnualMonth): string => `${row.month}`)
+      }.width('100%')
+      Divider().color('#679FA9')
+      Text(`${this.month + 1} 月 · ${annualDuration(this.report.months[this.month].listenMs)}`)
+        .fontSize(23).fontWeight(FontWeight.Bold).fontColor(this.palette.ink).width('100%')
+      if (this.report.months[this.month].track) {
+        Text(`听得最久：${recordName(this.report.months[this.month].track!)}`)
+          .fontSize(15).fontColor(this.palette.soft).width('100%')
       }
-    }, (month: AnnualMonth): string => `${month.month}`)
+    }.width('100%').padding({ left: 21, right: 21 })
+    this.scene($rawfile('annual/summer.webp'), 2.55)
   }
 
   @Builder
   private peakStory() {
-    this.eyebrow('单日收听之最')
-    this.headline(dayLabel(this.report.highlights.peakDay), 36)
-    this.caption(`那天，音乐响了 ${annualDuration(this.report.highlights.peakMs)}`)
-    this.record(186, true)
-    if (this.report.highlights.track) {
-      this.caption('当天听得最久的一首')
-      this.headline(this.report.highlights.track.title || '未命名歌曲', 24)
-      this.caption(this.report.highlights.track.artist || '未知歌手')
-    }
+    this.scene($rawfile('annual/night.webp'), 1.45)
+    Column({ space: 12 }) {
+      this.label('听得最久的一天')
+      this.title(shortDate(this.report.highlights.peakDay), 44)
+      this.title(`那天，你听了${annualDuration(this.report.highlights.peakMs)}。`, 22)
+      if (this.report.highlights.track) {
+        this.note(`陪你最久的是${recordName(this.report.highlights.track)}。`)
+      }
+    }.width('100%').padding({ left: 23, right: 23 })
   }
 
   @Builder
-  private trackStory() {
-    this.eyebrow('年度歌曲  ·  01')
-    this.record(234, true)
-    if (this.report.topTracks.length) {
-      this.headline(this.report.topTracks[0].title || '未命名歌曲', 30)
-      this.caption(this.report.topTracks[0].artist || '未知歌手')
-      this.headline(totalsLabel(this.report.topTracks[0]), 21)
-    }
+  private recordStory() {
+    Column({ space: 14 }) {
+      this.label(this.report.metrics.playCount > 0 ? '年度单曲 · 播放次数第一' : '年度单曲 · 收听时长第一')
+      Stack() {
+        Stack() {
+          Circle().width('100%').height('100%').fill('#121728')
+          ForEach(GROOVES, (v: number) => {
+            Circle().width(`${v}%`).aspectRatio(1).fill(Color.Transparent).stroke('#394156').strokeWidth(1)
+          }, (v: number): string => `${v}`)
+          Circle().width('45%').aspectRatio(1).fill(this.accent)
+          Circle().width(12).height(12).fill(INK)
+        }.width(178).height(178).translate({ x: this.active || !this.animate ? 51 : 0 })
+          .animation({ duration: this.animate && this.active ? 780 : 0, curve: Curve.EaseOut })
+        Column() {
+          this.sleeve(this.cover, $rawfile('annual/flight.webp'), 166)
+        }.padding(7).backgroundColor(PAPER).rotate({ angle: -7 }).translate({ x: -38 })
+          .shadow({ radius: 15, color: '#55000000', offsetY: 8 })
+      }.width('100%').height(228)
+      this.title(this.report.topTracks[0].title || '未命名歌曲', 33)
+      this.note(this.report.topTracks[0].artist || '未知歌手')
+      this.title(totals(this.report.topTracks[0]), 22)
+    }.padding({ left: 23, right: 23 }).width('100%')
   }
 
   @Builder
   private artistStory() {
-    this.eyebrow('年度歌手  ·  01')
-    this.record(204, true)
-    if (this.report.topArtists.length) {
-      this.caption('在可识别的歌手中，排名第一的是')
-      this.headline(this.report.topArtists[0].name || '未知歌手', 32)
-      this.caption(totalsLabel(this.report.topArtists[0]))
-      this.caption(`其中一首，${this.report.topArtists[0].track.title || '未命名歌曲'}`)
-    }
+    Column({ space: 11 }) {
+      this.label('年度歌手')
+      this.note('在可识别的歌手中，你听得最多的是')
+      this.title(this.report.topArtists[0].name, 33)
+      if (this.albums.length > 0) {
+        this.scene($rawfile('annual/spring.webp'), 1.85)
+      }
+      Row({ space: 16 }) {
+        if (!this.albums.length) {
+          this.sleeve(this.cover, $rawfile('annual/spring.webp'), 90)
+        }
+        Column({ space: 6 }) {
+          this.title(totals(this.report.topArtists[0]), 19)
+          this.note(recordName(this.report.topArtists[0].track))
+        }.layoutWeight(1)
+      }.width('100%').margin({ top: 10, bottom: 12 })
+      ForEach(this.report.topArtists, (item: AnnualArtist, i: number) => {
+        Divider().color('#47716E')
+        Row({ space: 12 }) {
+          Text(`0${i + 1}`).fontSize(14).fontColor(this.palette.mark)
+          Text(item.name).fontSize(16).fontColor(this.palette.ink).layoutWeight(1).wordBreak(WordBreak.BREAK_WORD)
+          Text(item.listenMs ? annualDuration(item.listenMs) : `${item.playCount} 次`)
+            .fontSize(13).fontColor(this.palette.soft).constraintSize({ maxWidth: '44%' })
+        }.width('100%')
+      }, (item: AnnualArtist, i: number): string => `${i}`)
+    }.padding({ left: 23, right: 23 }).width('100%')
   }
 
   @Builder
-  private ticketRow(track: AnnualTrack, rank: number, playable: boolean) {
-    Row({ space: 12 }) {
-      Text(`${rank}`.padStart(2, '0')).fontSize(18).fontWeight(FontWeight.Medium)
-        .fontColor(playable ? this.accent : '#9194A5')
-      Column({ space: 4 }) {
-        Text(track.title || '未命名歌曲').fontSize(17).fontWeight(FontWeight.Medium)
-          .fontColor(playable ? PAPER : '#A4A6B4').wordBreak(WordBreak.BREAK_WORD)
-        Text(`${track.artist || '未知歌手'} · ${totalsLabel(track)}${playable ? '' : ' · 暂不可重听'}`)
-          .fontSize(13).fontColor(playable ? MUTED : '#9396A8').wordBreak(WordBreak.BREAK_WORD)
-      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-    }.width('100%').padding({ left: 18, right: 18 })
+  private keywordStory() {
+    Text(`${this.report.year}  /  你的听歌关键词`).fontSize(15).fontColor(this.palette.mark).letterSpacing(3)
+    Text(annualKeyword(this.report)).fontSize(64).maxFontScale(1.15).letterSpacing(5)
+      .fontWeight(FontWeight.Bolder).fontColor(this.palette.ink)
+    this.scene($rawfile('annual/orbit.webp'), 1.52)
+    Text(annualReason(this.report)).fontSize(17).fontColor(this.palette.ink).textAlign(TextAlign.Center)
+      .width('100%').padding({ left: 26, right: 26 })
   }
 
   @Builder
   private ticketStory() {
-    Column({ space: 16 }) {
-      this.eyebrow('年度听歌票根')
-      this.headline('这一年的歌单', 28)
-      this.caption(`${this.report.metrics.trackCount} 首歌 · ${this.report.metrics.activeDays} 个听歌日`)
-      Row({ space: 10 }) {
-        Circle().width(20).height(20).fill(INK).margin({ left: -10 })
-        ForEach(GROOVES, (diameter: number) => {
-          Column().height(1).layoutWeight(1).backgroundColor('#666A81')
-        }, (diameter: number): string => `${diameter}`)
-        Circle().width(20).height(20).fill(INK).margin({ right: -10 })
-      }.width('100%').accessibilityLevel('no')
-      ForEach(this.report.topTracks.slice(0, 10), (track: AnnualTrack, i: number) => {
-        this.ticketRow(track, i + 1, this.playableIds.includes(track.id))
-      }, (track: AnnualTrack, i: number): string => `${i}-${track.id}`)
-      Text('NeriPlayer').fontSize(14).fontColor(this.accent).letterSpacing(3).margin({ top: 6 })
-    }
-    .padding({ top: 24, bottom: 24 }).width('100%').borderRadius(22).clip(true)
-    .linearGradient({ angle: 156, colors: [['#30314A', 0], ['#1B1F30', 0.45], ['#222439', 1]] })
+    Column({ space: 12 }) {
+      this.label('年度听歌票根')
+      this.title('这一年的歌单', 30)
+      this.note(`${this.report.metrics.trackCount} 首歌 · ${this.report.metrics.activeDays} 个听歌日`)
+      ForEach(this.report.topTracks, (row: AnnualTrack, i: number) => {
+        Divider().color('#D6C7AB')
+        Row({ space: 12 }) {
+          Text(`${i + 1}`.padStart(2, '0')).fontColor(this.palette.mark).fontSize(17).fontWeight(FontWeight.Bold)
+          this.sleeve(this.covers[i] ?? '', seasonArt(i % 4), 41)
+          Column({ space: 3 }) {
+            this.title(row.title || '未命名歌曲', 16)
+            this.note(`${row.artist || '未知歌手'} · ${totals(row)}`)
+          }.layoutWeight(1)
+        }.width('100%').opacity(this.playableIds.includes(row.id) ? 1 : 0.68)
+          .accessibilityDescription(this.playableIds.includes(row.id) ? '' : '暂不可重听')
+      }, (row: AnnualTrack): string => row.id)
+      this.note('灰色曲目暂不可重听。')
+    }.padding({ left: 22, right: 22 }).width('100%')
   }
 
   build() {
     Scroll() {
-      Column({ space: 17 }) {
+      Column({ space: 18 }) {
         if (this.kind === 'cover') {
           this.coverStory()
         } else if (this.kind === 'total') {
           this.totalStory()
         } else if (this.kind === 'streak') {
           this.streakStory()
+        } else if (this.kind === 'seasons') {
+          this.seasonStory()
         } else if (this.kind === 'months') {
-          this.monthsStory(busiestMonth(this.report))
+          this.monthStory()
         } else if (this.kind === 'peak') {
           this.peakStory()
         } else if (this.kind === 'track') {
-          this.trackStory()
+          this.recordStory()
         } else if (this.kind === 'artist') {
           this.artistStory()
+        } else if (this.kind === 'keyword') {
+          this.keywordStory()
         } else if (this.kind === 'ticket') {
           this.ticketStory()
         }
-      }.width('100%').padding({ top: 14, bottom: 14 })
-    }
-    .width('100%').height('100%')
+      }.width('100%').padding({ top: 12, bottom: 12 })
+    }.width('100%').height('100%').backgroundColor(this.palette.paper)
     .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
     .edgeEffect(EdgeEffect.None).scrollBar(BarState.Auto)
-    .onAppear(() => this.updateMotion())
   }
 }

@@ -1,3 +1,4 @@
+import annualInsightsTest from './ets/test/AnnualInsights.test';
 import annualSoundtrackTest from './ets/test/AnnualSoundtrack.test';
 import annualArchiveTest from './ets/test/AnnualArchive.test';
 import annualReportTest from './ets/test/AnnualReport.test';
@@ -141,6 +142,7 @@ import shufflePersistenceTest from './ets/test/ShufflePersistence.test';
 
 export default function testsuite(): void {
   annualReportTest();
+  annualInsightsTest();
   annualSoundtrackTest();
   annualArchiveTest();
   lrcParserTest();

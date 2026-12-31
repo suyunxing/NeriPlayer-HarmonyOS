@@ -208,9 +208,9 @@ export default function annualReportTest(): void {
           let paper = 0;
           for (let i = 0; i < bgra.length; i += 4) {
             const sum = bgra[i] + bgra[i + 1] + bgra[i + 2];
-            if (bgra[i + 3] > 128 && sum > 550) {
+            if (bgra[i + 3] > 128 && sum < 250) {
               ink++;
-            } else if (bgra[i + 3] > 128 && sum < 250) {
+            } else if (bgra[i + 3] > 128 && sum > 550) {
               paper++;
             }
           }
@@ -240,16 +240,31 @@ export default function annualReportTest(): void {
       try {
         await click('annual.fixture');
         expect(AppStorage.get<boolean>('ui.annualVisible') === true).assertTrue();
+        const art = await driver.waitForComponent(ON.id('annual.art.cover'), 4000);
+        expect(!!art).assertTrue();
         await click('annual.year.2026');
         await driver.assertComponentExist(ON.text('2026 年还没有听歌记录'));
         await click('annual.year.2025');
         await click('annual.sound');
         await click('annual.open');
-        for (let page = 2; page < 8; page++) {
-          await driver.assertComponentExist(ON.text(`${page} / 8`));
+        for (let page = 2; page < 10; page++) {
+          await driver.assertComponentExist(ON.text(`${page} / 10`));
+          if (page === 4) {
+            await click('annual.season.0');
+            await driver.assertComponentExist(ON.text('5 月听得最久的歌，是《海风信笺》。'));
+            await click('annual.season.3');
+            await driver.assertComponentExist(ON.text('1 月听得最久的歌，是《落日列车》。'));
+            await click('annual.season.2');
+            await driver.assertComponentExist(ON.text('10 月听得最久的歌，是《十月放映室》。'));
+          } else if (page === 5) {
+            await click('annual.month.4');
+            await driver.assertComponentExist(ON.text('听得最久：《散步到银河》'));
+          } else if (page === 9) {
+            await driver.assertComponentExist(ON.text('长跑'));
+          }
           await click('annual.next');
         }
-        await driver.assertComponentExist(ON.text('8 / 8'));
+        await driver.assertComponentExist(ON.text('10 / 10'));
         const save = await driver.waitForComponent(ON.id('annual.save'), 4000);
         expect(!!save).assertTrue();
         const replay = await driver.findComponent(ON.id('annual.replay'));

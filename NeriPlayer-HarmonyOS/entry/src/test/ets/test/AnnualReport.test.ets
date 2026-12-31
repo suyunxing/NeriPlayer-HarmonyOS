@@ -4,6 +4,7 @@ import { describe, it, expect } from '@ohos/hypium';
 import { DailyTrackStats, PlaybackStatsRepository, StatsRoot } from '../../../main/ets/data/PlaybackStatsRepository';
 import { annualId, annualYears, buildAnnualReport } from '../../../main/ets/data/annual/AnnualReportBuilder';
 import { annualDuration } from '../../../main/ets/data/annual/AnnualReport';
+import { chapterAlbums } from '../../../main/ets/view/annual/AnnualArtwork';
 import { annualChapters, chapterSongs, chapterTrack, initialYear, replaySongs } from '../../../main/ets/view/annual/AnnualStory';
 import { SongItem } from '../../../main/ets/model/SongItem';
 import { SyncPlaybackCounterShard } from '../../../main/ets/sync/SyncModels';
@@ -127,6 +128,33 @@ export default function annualReportTest(): void {
     });
   });
   describe('AnnualStory', () => {
+    it('matchesSleevesByMonthSeasonPeakAndArtistWithoutPromotingMissingArt', 0, () => {
+      const root = new StatsRoot();
+      root.daily['2024-02-01'] = { 'a': row(100, 1) };
+      root.daily['2024-03-01'] = { 'b': row(50, 3) };
+      root.daily['2024-04-01'] = { 'c': row(80, 2) };
+      root.daily['2024-05-01'] = { 'd': row(10, 1) };
+      const index = new Map<string, SongItem>();
+      index.set('a', new SongItem(1, 'A', 'One'));
+      index.set('b', new SongItem(2, 'B', 'Two'));
+      index.set('c', new SongItem(3, 'C', 'One'));
+      const report = buildAnnualReport(root, index, 2024, now)!;
+      const art = new Map<string, string>();
+      art.set(annualId('a'), 'A');
+      art.set(annualId('b'), 'B');
+      art.set(annualId('c'), 'C');
+      art.set(annualId('d'), 'B');
+      expect(chapterAlbums(report, art, 'cover', 0, 0).join()).assertEqual('B,C,A');
+      expect(chapterAlbums(report, art, 'seasons', 0, 0).join()).assertEqual('C,B');
+      expect(chapterAlbums(report, art, 'seasons', 3, 0).join()).assertEqual('A');
+      expect(chapterAlbums(report, art, 'months', 0, 2).join()).assertEqual('B');
+      expect(chapterAlbums(report, art, 'artist', 0, 0).join()).assertEqual('A,C');
+      expect(chapterAlbums(report, art, 'peak', 0, 0).join()).assertEqual('A');
+      expect(chapterAlbums(report, art, 'streak', 0, 0).length).assertEqual(0);
+      art.delete(annualId('b'));
+      expect(chapterAlbums(report, art, 'track', 0, 0).length).assertEqual(0);
+      expect(chapterAlbums(report, art, 'months', 0, 2).length).assertEqual(0);
+    });
     it('omitsUnsupportedChaptersAndSelectsJanuaryDefault', 0, () => {
       const root = new StatsRoot();
       root.daily['2024-02-01'] = { 'a': row(0, 5) };
@@ -145,6 +173,11 @@ export default function annualReportTest(): void {
       mapped.set(annualId('b'), new SongItem(2));
       mapped.set(annualId('c'), new SongItem(3));
       expect(annualChapters(report).includes('months')).assertTrue();
+      expect(annualChapters(report).join(',')).assertEqual('cover,total,seasons,months,peak,track,keyword,ticket');
+      expect(chapterTrack(report, 'seasons', 3)!.id).assertEqual(annualId('b'));
+      expect(chapterSongs(report, 'seasons', mapped, 0)[0].id).assertEqual(3);
+      expect(chapterSongs(report, 'seasons', mapped, 2).length).assertEqual(0);
+      expect(chapterSongs(report, 'months', mapped, 1)[0].id).assertEqual(2);
       expect(chapterTrack(report, 'months')!.id).assertEqual(annualId('c'));
       expect(chapterSongs(report, 'total', mapped)[0].id).assertEqual(2);
       expect(chapterSongs(report, 'ticket', mapped)[0].id).assertEqual(3);
