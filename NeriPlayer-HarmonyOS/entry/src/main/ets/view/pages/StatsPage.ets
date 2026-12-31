@@ -12,11 +12,8 @@ import {
   compareTracksByCountDesc,
   compareTracksByListenMsDesc
 } from '../../data/PlaybackStatsAggregator';
-import { HistoryRepository } from '../../data/HistoryRepository';
-import { LocalPlaylistRepository } from '../../data/LocalPlaylistRepository';
-import { DownloadStorage } from '../../download/DownloadStorage';
+import { buildSongIndex } from '../../data/StatsSongIndex';
 import { SongItem } from '../../model/SongItem';
-import { stableKeyOf } from '../../model/SongIdentity';
 import { PlayerManager } from '../../player/PlayerManager';
 import { Theme } from '../Theme';
 import { AccentScheme } from '../theme/AccentScheme';
@@ -51,32 +48,9 @@ export struct StatsPage {
   private scroller: Scroller = new Scroller();
 
   async aboutToAppear(): Promise<void> {
-    this.songsByKey = await StatsPage.buildSongIndex();
+    this.songsByKey = await buildSongIndex();
     this.loaded = true;
     await this.reload();
-  }
-
-  private static async buildSongIndex(): Promise<Map<string, SongItem>> {
-    const index = new Map<string, SongItem>();
-    for (const playlist of await LocalPlaylistRepository.loadAll()) {
-      for (const song of playlist.songs) {
-        index.set(stableKeyOf(song), song);
-      }
-    }
-    for (const song of await HistoryRepository.getRecent()) {
-      index.set(stableKeyOf(song), song);
-    }
-    for (const entry of await DownloadStorage.getCatalog()) {
-      if (entry.songJson.length > 0) {
-        try {
-          const song = SongItem.fromJson(entry.songJson);
-          index.set(stableKeyOf(song), song);
-        } catch (_error) {
-          // Corrupt snapshot rows simply miss their display metadata.
-        }
-      }
-    }
-    return index;
   }
 
   private async reload(): Promise<void> {
@@ -141,6 +115,13 @@ export struct StatsPage {
               .width('100%')
               .padding({ top: this.topInset + SUB_TITLEBAR_SPACE_VP + 24 })
             } else {
+              Button('年度听歌报告  ·  这一年，听见你')
+                .id('annual.stats')
+                .width('100%')
+                .fontSize(15)
+                .fontColor(Theme.onPrimary(Theme.isDark()))
+                .backgroundColor(Theme.primary(Theme.isDark()))
+                .onClick(() => Router.push(Router.ANNUAL))
               // 时间范围选择（Android 日/周/月/年/全部）。
               Row({ space: 6 }) {
                 ForEach(STATS_RANGE_LABELS, (label: string, index: number) => {

@@ -1,3 +1,4 @@
+import annualReportTest from './AnnualReport.test';
 import abilityTest from './Ability.test';
 import playbackStateRestoreTest from './PlaybackStateRestore.test';
 import playbackSmokeTest from './PlaybackSmoke.test';
@@ -20,6 +21,7 @@ import nativePlaylistProbeTest from './NativePlaylistProbe.test';
 import avDownloaderProbeTest from './AvDownloaderProbe.test';
 
 export default function testsuite(): void {
+  annualReportTest();
   abilityTest();
   playbackStateRestoreTest();
   playbackSmokeTest();

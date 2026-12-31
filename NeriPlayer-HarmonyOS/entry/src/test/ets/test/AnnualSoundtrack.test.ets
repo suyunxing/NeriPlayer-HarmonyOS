@@ -1,0 +1,334 @@
+// SPDX-License-Identifier: GPL-3.0
+
+import { describe, it, expect } from '@ohos/hypium';
+import { SongItem } from '../../../main/ets/model/SongItem';
+import {
+  AnnualClip, AnnualSoundtrackCore, AnnualTimer, AnnualTransport, annualSeekMs
+} from '../../../main/ets/player/annual/AnnualSoundtrackCore';
+
+// Let queued release, pause and play confirmations run, without wall-clock sleeps.
+async function settle(): Promise<void> {
+  for (let count = 0; count < 8; count++) {
+    await Promise.resolve();
+  }
+}
+
+class FakeClip implements AnnualClip {
+  songId: number = -1;
+  plays: number = 0;
+  releases: number = 0;
+  fading: boolean = false;
+  failPlay: boolean = false;
+  delayRelease: boolean = false;
+  ready: () => void = () => {};
+  fail: () => void = () => {};
+  interrupt: () => void = () => {};
+  finishRelease: () => void = () => {};
+
+  prepare(song: SongItem, ready: () => void, failed: () => void, ended: () => void,
+    interrupted: () => void): Promise<void> {
+    this.songId = song.id;
+    this.ready = ready;
+    this.fail = failed;
+    this.interrupt = interrupted;
+    return Promise.resolve();
+  }
+
+  play(): Promise<void> {
+    this.plays++;
+    return this.failPlay ? Promise.reject(new Error('play failed')) : Promise.resolve();
+  }
+
+  silence(): void {
+    this.fading = false;
+    this.finishRelease();
+  }
+
+  release(fade: boolean): Promise<void> {
+    this.fading = fade;
+    this.releases++;
+    return this.delayRelease ? new Promise<void>((resolve) => {
+      this.finishRelease = resolve;
+    }) : Promise.resolve();
+  }
+}
+
+class Rig implements AnnualTransport, AnnualTimer {
+  permitted: boolean = true;
+  active: boolean = true;
+  track: string = 'selection:1';
+  pauses: number = 0;
+  resumes: number = 0;
+  confirm: (paused: boolean) => void = () => {};
+  clips: FakeClip[] = [];
+  status: string = '';
+  session: AnnualSoundtrackCore = new AnnualSoundtrackCore((status: string) => {
+    this.status = status;
+  }, this, this);
+  alarm: () => void = () => {};
+  delay: number = -1;
+  private serial: number = 0;
+
+  after(ms: number, callback: () => void): number {
+    this.delay = ms;
+    this.alarm = callback;
+    return ++this.serial;
+  }
+
+  cancel(id: number): void {
+    if (id === this.serial) {
+      this.delay = -1;
+      this.alarm = () => {};
+    }
+  }
+
+  allowed(): boolean { return this.permitted; }
+  selection(): string { return this.track; }
+  quiet(): boolean { return !this.active; }
+  playing(): boolean { return this.active; }
+
+  pause(): Promise<boolean> {
+    this.pauses++;
+    return new Promise<boolean>((resolve) => {
+      this.confirm = (paused: boolean) => {
+        this.active = !paused;
+        resolve(paused);
+      };
+    });
+  }
+
+  resume(): Promise<void> {
+    this.resumes++;
+    this.active = true;
+    return Promise.resolve();
+  }
+
+  createClip(): AnnualClip {
+    const clip = new FakeClip();
+    this.clips.push(clip);
+    return clip;
+  }
+
+  async prepare(): Promise<FakeClip> {
+    this.session.show([new SongItem(1), new SongItem(2), new SongItem(3)]);
+    this.alarm();
+    await settle();
+    return this.clips[0];
+  }
+
+  async start(): Promise<FakeClip> {
+    const clip = await this.prepare();
+    clip.ready();
+    this.confirm(true);
+    await settle();
+    return clip;
+  }
+}
+
+export default function annualSoundtrackTest(): void {
+  describe('AnnualSoundtrack', () => {
+    it('clampsOneThirdSeekToThePlayableWindow', 0, () => {
+      expect(annualSeekMs(180000)).assertEqual(60000);
+      expect(annualSeekMs(18000)).assertEqual(3000);
+      expect(annualSeekMs(10000)).assertEqual(0);
+      expect(annualSeekMs(-1)).assertEqual(0);
+      expect(annualSeekMs(Number.NaN)).assertEqual(0);
+    });
+
+    it('debouncesAndIgnoresSupersededPrepareAndErrors', 0, async () => {
+      const rig = new Rig();
+      rig.session.show([new SongItem(9)]);
+      const late = rig.alarm;
+      expect(rig.delay).assertEqual(250);
+      const old = await rig.prepare();
+      late();
+      rig.session.show([new SongItem(4)]);
+      old.ready();
+      old.fail();
+      rig.alarm();
+      await settle();
+      expect(old.releases).assertEqual(1);
+      expect(rig.clips.length).assertEqual(2);
+      expect(rig.clips[1].songId).assertEqual(4);
+      expect(rig.pauses).assertEqual(0);
+      await rig.session.close(true);
+    });
+
+    it('waitsForRealPauseAndReusesAdjacentClipThenEnds', 0, async () => {
+      const rig = new Rig();
+      const clip = await rig.prepare();
+      expect(rig.pauses).assertEqual(0);
+      clip.ready();
+      await settle();
+      expect(clip.plays).assertEqual(0);
+      rig.confirm(true);
+      await settle();
+      rig.session.show([new SongItem(1)]);
+      expect(rig.delay).assertEqual(15000);
+      expect(rig.status).assertEqual('playing');
+      expect(clip.plays).assertEqual(1);
+      rig.alarm();
+      expect(rig.status).assertEqual('ended');
+      expect(clip.fading).assertTrue();
+      expect(rig.resumes).assertEqual(0);
+      await rig.session.close(true);
+      await rig.session.close(true);
+      expect(rig.resumes).assertEqual(1);
+    });
+
+    it('muteHoldsPauseUntilExit', 0, async () => {
+      const rig = new Rig();
+      const clip = await rig.start();
+      rig.session.mute();
+      clip.fail();
+      await settle();
+      expect(rig.status).assertEqual('muted');
+      expect(clip.releases).assertEqual(1);
+      expect(rig.resumes).assertEqual(0);
+      await rig.session.close(true);
+      expect(rig.resumes).assertEqual(1);
+    });
+
+    it('failedPlayThenTimeoutGivesBackOnlyOnce', 0, async () => {
+      const rig = new Rig();
+      const clip = await rig.prepare();
+      clip.failPlay = true;
+      clip.ready();
+      rig.confirm(true);
+      await settle();
+      clip.fail();
+      expect(rig.clips[1].songId).assertEqual(2);
+      expect(rig.delay).assertEqual(8000);
+      rig.alarm();
+      rig.clips[1].ready();
+      await settle();
+      expect(rig.clips.length).assertEqual(2);
+      expect(rig.clips[1].releases).assertEqual(1);
+      expect(rig.status).assertEqual('silent');
+      await rig.session.close(true);
+      expect(rig.resumes).assertEqual(1);
+    });
+
+    it('freshPauseAfterFailedChapterReturnedOwnership', 0, async () => {
+      const rig = new Rig();
+      const first = await rig.start();
+      first.fail();
+      await settle();
+      rig.clips[1].fail();
+      await settle();
+      expect(rig.status).assertEqual('silent');
+      expect(rig.resumes).assertEqual(1);
+      rig.session.show([new SongItem(4)]);
+      rig.alarm();
+      await settle();
+      const next = rig.clips[2];
+      next.ready();
+      await settle();
+      expect(rig.pauses).assertEqual(2);
+      expect(next.plays).assertEqual(0);
+      rig.confirm(true);
+      await settle();
+      expect(next.plays).assertEqual(1);
+      await rig.session.close(true);
+      expect(rig.resumes).assertEqual(2);
+    });
+
+    it('unconfirmedPauseNeverStartsOrRestores', 0, async () => {
+      const rig = new Rig();
+      const clip = await rig.prepare();
+      clip.ready();
+      rig.confirm(false);
+      await settle();
+      expect(rig.status).assertEqual('silent');
+      expect(clip.plays).assertEqual(0);
+      await rig.session.close(true);
+      expect(rig.resumes).assertEqual(0);
+    });
+
+    it('newChapterDuringPauseSharesConfirmationButNotPlayer', 0, async () => {
+      const rig = new Rig();
+      const old = await rig.prepare();
+      old.ready();
+      rig.session.show([new SongItem(8)]);
+      rig.alarm();
+      await settle();
+      const next = rig.clips[1];
+      next.ready();
+      rig.confirm(true);
+      await settle();
+      expect(rig.pauses).assertEqual(1);
+      expect(old.plays).assertEqual(0);
+      expect(next.plays).assertEqual(1);
+      await rig.session.close(true);
+      expect(rig.resumes).assertEqual(1);
+    });
+
+    it('neverResumesOriginallyPausedMusic', 0, async () => {
+      const rig = new Rig();
+      rig.active = false;
+      const clip = await rig.start();
+      expect(clip.plays).assertEqual(1);
+      await rig.session.close(true);
+      expect(rig.pauses).assertEqual(0);
+      expect(rig.resumes).assertEqual(0);
+    });
+
+    it('rejectsLoadingSafetyMuteOrRoomBeforeAndAfterPrepare', 0, async () => {
+      const rig = new Rig();
+      rig.permitted = false;
+      rig.session.show([new SongItem(1)]);
+      expect(rig.status).assertEqual('interrupted');
+      expect(rig.clips.length).assertEqual(0);
+      const next = new Rig();
+      const clip = await next.prepare();
+      next.permitted = false;
+      clip.ready();
+      expect(next.pauses).assertEqual(0);
+      expect(clip.plays).assertEqual(0);
+      await next.session.close(false);
+    });
+
+    it('externalControlRevokesPendingPauseAndBlocksFutureChapters', 0, async () => {
+      const rig = new Rig();
+      const clip = await rig.prepare();
+      clip.ready();
+      AnnualSoundtrackCore.interrupt();
+      rig.confirm(true);
+      rig.session.show([new SongItem(8)]);
+      await rig.session.close(true);
+      expect(rig.status).assertEqual('interrupted');
+      expect(clip.plays).assertEqual(0);
+      expect(rig.resumes).assertEqual(0);
+    });
+
+    it('unplugDuringClosingFadeOverridesOrdinaryResume', 0, async () => {
+      const rig = new Rig();
+      const clip = await rig.start();
+      clip.delayRelease = true;
+      const closed = rig.session.close(true);
+      clip.interrupt();
+      await closed;
+      expect(clip.fading).assertFalse();
+      expect(rig.resumes).assertEqual(0);
+    });
+
+    it('selectionOrQueueChangePreventsResume', 0, async () => {
+      const rig = new Rig();
+      await rig.start();
+      rig.track = 'selection:2';
+      await rig.session.close(true);
+      expect(rig.resumes).assertEqual(0);
+    });
+
+    it('closeDuringPauseRecoversMainButNeverStartsClip', 0, async () => {
+      const rig = new Rig();
+      const clip = await rig.prepare();
+      clip.ready();
+      const closing = rig.session.close(true);
+      rig.confirm(true);
+      await closing;
+      expect(clip.plays).assertEqual(0);
+      expect(rig.resumes).assertEqual(1);
+    });
+  });
+}

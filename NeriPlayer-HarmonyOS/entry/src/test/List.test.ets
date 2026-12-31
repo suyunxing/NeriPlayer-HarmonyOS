@@ -1,3 +1,6 @@
+import annualSoundtrackTest from './ets/test/AnnualSoundtrack.test';
+import annualArchiveTest from './ets/test/AnnualArchive.test';
+import annualReportTest from './ets/test/AnnualReport.test';
 import lrcParserTest from './ets/test/LrcParser.test';
 import yrcLyricsTest from './ets/test/YrcLyrics.test';
 import persistedPlaybackStateTest from './ets/test/PersistedPlaybackState.test';
@@ -137,6 +140,9 @@ import queueEnginePlannedTest from './ets/test/QueueEnginePlanned.test';
 import shufflePersistenceTest from './ets/test/ShufflePersistence.test';
 
 export default function testsuite(): void {
+  annualReportTest();
+  annualSoundtrackTest();
+  annualArchiveTest();
   lrcParserTest();
   yrcLyricsTest();
   persistedPlaybackStateTest();

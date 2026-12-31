@@ -35,6 +35,7 @@ import { DownloadsPage } from './DownloadsPage';
 import { ListenTogetherPage } from './ListenTogetherPage';
 import { RecentPage } from './RecentPage';
 import { StatsPage } from './StatsPage';
+import { AnnualReportPage } from './AnnualReportPage';
 import { SettingsDetailPage } from './SettingsDetailPage';
 import { BiliWebLoginPage } from './BiliWebLoginPage';
 import { NeteaseWebLoginPage } from './NeteaseWebLoginPage';
@@ -152,6 +153,7 @@ export struct MainShell {
    * NavPathStack 深度快照（Router 在每次栈操作后发布，见 Router.publishDepth）。
    * >0 即处于子页：迷你条离开 HdsTabs 槽位，以 dock 形态悬浮在子页之上。
    */
+  @StorageProp('ui.annualVisible') annualVisible: boolean = false;
   @StorageProp('ui.subPageDepth') @Watch('syncDockBar') subPageDepth: number = 0;
   @StorageProp('np.dark_mode') darkMode: string = 'auto';
   @StorageProp('systemDark') systemDark: boolean = false;
@@ -802,6 +804,8 @@ export struct MainShell {
       RecentPage()
     } else if (name === Router.STATS) {
       StatsPage()
+    } else if (name === Router.ANNUAL) {
+      AnnualReportPage()
     } else if (name === Router.SETTINGS_DETAIL) {
       SettingsDetailPage({ section: this.paramText(param) })
     } else if (name === Router.BILI_WEB_LOGIN) {
@@ -1119,7 +1123,9 @@ export struct MainShell {
     // 子页 dock 态迷你条：子页是全屏 NavDestination，会盖住 HdsTabs 与槽位
     // 内的迷你条；这层悬浮在 Navigation 之上接替它（见 dockMiniBarOverlay）。
     // 放在压暗层之下，播放页模态开合时与主页其余部分一同被压暗。
-    this.dockMiniBarOverlay()
+    if (!this.annualVisible) {
+      this.dockMiniBarOverlay()
+    }
 
     // 一镜到底背板：模态展开/收起期间主页整体压暗（参考实现为背景色 wash，
     // 悬浮 Tab 栏与迷你条一并压暗）。透明度绑定 panelAmount（端点 0/1）并

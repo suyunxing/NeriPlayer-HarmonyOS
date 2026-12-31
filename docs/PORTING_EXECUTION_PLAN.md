@@ -229,6 +229,14 @@ fixture 从 Android JVM 测试（`app/src/test/`）摘取**小样本**内嵌进 
 
 > 格式：`- [ ] Mx.y 任务名`。完成时改 `[x]` 并在下一行缩进追加 `- 证据：2026-MM-DD <命令/验证摘要>`。
 
+### 年度听歌报告（鸿蒙原生扩展，2026-12-31）
+
+- [x] 基于现存日桶构建自然年报告；按清空世代保存本机定稿，跨年裁剪及同世代同步替换前捕获。冻结展示字段和歌曲摘要，不归档路径、播放地址或音频。当前年按需刷新，不改变「近1年」和计次数规则。
+- [x] 资料库和统计页入口、原生纵向故事、独立 AVPlayer 配乐、9:16 海报、显式替换队列重听。无新增清单权限、签名配置、版本或同步协议变更。
+  - 证据：Windows / API 26，`hvigorw test --mode module -p product=default -p buildMode=debug --no-daemon`，按 `test_result.txt` 对账：年度 34/34，全量 1442/1484；原始 dev `01e673dcb` 同环境 1408/1450，39 失败和 3 错误逐条相同（含既有统计保留/滚动窗口用例），不宣称全量全绿。`devecocli build --modules entry entry@ohosTest` 构建两份 debug HAP 通过；`devecocli check lint` 0 错误。
+  - 设备：Mate 90 Pro API 26 模拟器，`aa test -b com.sc.neriplayer -m entry_test -s unittest OpenHarmonyTestRunner -s class ActsAnnualReportTest -s timeout 30000` 7/7：真实临时 WAV 的播放、静音、退出、抢占和自然结束，前后比对队列、历史和统计；解码 PNG 并验证尺寸与首行歌名区域像素。切换至 `ActsAnnualStoryTest`（超时 40000）1/1：隔离样本空年与往年切换、八章、不可重听和路由退出。附加 `-s annualGallery 1 -s timeout 150000` 后人工点击保存：取消后可重试，成功路径由 PNG 格式/尺寸、图库提交完成和非空资源 URI 判定，断言通过。单次授权不包含重新打开图库文件；不申请长期读取权限。
+- [ ] 真机复核：正在播放的主曲接管与恢复、硬件中断、在线/下载源、房间控制、重听正式记账、反复进退 FD 监测；生产入口经过首次引导后的完整走查及横屏、平板、字体缩放仍需实测。现有模拟器证据来自测试模块，不替代真机验证。
+
 ### M1 播放核心补强（对齐「首个可交付垂直切片」，战略计划阶段 2）
 
 - [x] M1.0 复核 G5：模拟器实测队列跨冷启动是否恢复（播放→杀进程→重启看队列）；若失效，把 QueueState 落盘到 preferences（PlayerManager 在 publishQueue 时节流写，启动 restoreQueue 改读 preferences），并补「重启恢复队列+播放位置」ohosTest。
