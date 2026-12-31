@@ -23,7 +23,9 @@ permissions:
   contents: write # 仅为创建 Release 与上传附件
 
 concurrency:
-  group: release-${{ github.ref }}
+  # 标签推送和手动重试共享锁，从读取发布历史一直到附件上传结束。
+  group: harmonyos-release
+  queue: max
   cancel-in-progress: false
 
 jobs:

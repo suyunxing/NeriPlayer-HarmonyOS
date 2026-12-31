@@ -234,7 +234,7 @@ export struct BiliUploaderPage {
       const complete = await prefetchBiliPlayback(this.playIntent, intent,
         () => this.videosHasMore, () => this.songs.length, () => this.requestNextVideoPage());
       if (!complete && this.playIntent.isCurrent(intent)) {
-        promptAction.openToast({ message: `未能加载全部歌曲，仅播放已加载 ${this.songs.length} 首` });
+        promptAction.openToast({ message: $r('app.string.bili_play_partial', this.songs.length) });
       }
     } finally {
       // A cancelled request can finish after the next intent has acquired the lock.
