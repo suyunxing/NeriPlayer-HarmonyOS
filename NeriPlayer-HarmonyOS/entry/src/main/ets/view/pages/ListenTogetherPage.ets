@@ -2,7 +2,7 @@
 
 import { promptAction } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
-import { ListenTogetherSessionManager } from '../../listentogether/ListenTogetherSessionManager';
+import { CAST_ACTIVE_ERROR, ListenTogetherSessionManager } from '../../listentogether/ListenTogetherSessionManager';
 import {
   ListenTogetherConnectionState,
   ListenTogetherSessionState,
@@ -167,12 +167,48 @@ export struct ListenTogetherPage {
     }
   }
 
+  private async confirmLocalOutput(): Promise<boolean> {
+    if (!ListenTogetherSessionManager.hasCastConflict()) {
+      return true;
+    }
+    try {
+      const choice = await this.getUIContext().getPromptAction().showDialog({
+        title: $r('app.string.cast_room_title'),
+        message: $r('app.string.cast_room_message'),
+        buttons: [
+          { text: $r('app.string.playlist_cancel'), color: Theme.textPrimary(Theme.isDark()) },
+          { text: $r('app.string.cast_room_confirm'), color: Theme.primary(Theme.isDark()) }
+        ]
+      });
+      if (choice.index !== 1) {
+        return false;
+      }
+    } catch (_error) {
+      // Back / outside tap also dismisses the prompt. Never alter playback on dismissal.
+      return false;
+    }
+    // Do not resume locally while the room is about to take over playback.
+    if (!await PlayerManager.cancelCast() || ListenTogetherSessionManager.hasCastConflict()) {
+      promptAction.openToast({ message: $r('app.string.cast_room_blocked') });
+      return false;
+    }
+    return true;
+  }
+
+  private showRoomEntryError(action: string, message: string): void {
+    promptAction.openToast({ message: message === CAST_ACTIVE_ERROR ?
+      $r('app.string.cast_room_blocked') : `${action}失败：${message}` });
+  }
+
   private async createRoom(): Promise<void> {
     if (this.busy) {
       return;
     }
     this.busy = true;
     try {
+      if (!await this.confirmLocalOutput()) {
+        return;
+      }
       this.applyNickname();
       const response = await ListenTogetherSessionManager.getInstance().createRoom();
       if (response.ok) {
@@ -181,9 +217,10 @@ export struct ListenTogetherPage {
         promptAction.openToast({ message: `创建失败：${response.error ?? '未知错误'}` });
       }
     } catch (error) {
-      promptAction.openToast({ message: `创建失败：${(error as Error).message}` });
+      this.showRoomEntryError('创建', (error as Error).message);
+    } finally {
+      this.busy = false;
     }
-    this.busy = false;
   }
 
   private async joinByInvite(): Promise<void> {
@@ -201,6 +238,9 @@ export struct ListenTogetherPage {
     }
     this.busy = true;
     try {
+      if (!await this.confirmLocalOutput()) {
+        return;
+      }
       this.applyNickname();
       const response = await ListenTogetherSessionManager.getInstance().joinRoom(
         invite.roomId,
@@ -213,9 +253,10 @@ export struct ListenTogetherPage {
         promptAction.openToast({ message: `加入失败：${response.error ?? '未知错误'}` });
       }
     } catch (error) {
-      promptAction.openToast({ message: `加入失败：${(error as Error).message}` });
+      this.showRoomEntryError('加入', (error as Error).message);
+    } finally {
+      this.busy = false;
     }
-    this.busy = false;
   }
 
   private async refreshState(): Promise<void> {

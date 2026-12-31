@@ -8,6 +8,10 @@ import { SongItem } from '../model/SongItem';
 import { LyricLine } from '../model/LyricLine';
 import { LrcParser } from '../lyrics/LrcParser';
 import { RepeatMode, PlaybackStatus } from './PlaybackConstants';
+import { stableSyncId } from '../sync/SyncModels';
+import { CastRouteEvents } from './cast/CastTypes';
+import { SystemCastPolicy } from './cast/SystemCastPolicy';
+import { SystemCastRoute } from './cast/SystemCastRoute';
 
 export interface SessionControlListener {
   onPlay(): void;
@@ -47,16 +51,74 @@ export class AVSessionManager {
   // has to re-send this value rather than take it from its caller.
   private static durationMs: number = 0;
   private static favorite: boolean = false;
+  private static currentSong: SongItem | null = null;
+  private static castEvents: CastRouteEvents | null = null;
+  private static castRoute: SystemCastRoute | null = null;
+  private static castAllowed: boolean = false;
+  private static activated: boolean = false;
+  private static generation: number = 0;
+
+  static configureCast(events: CastRouteEvents): void {
+    AVSessionManager.castEvents = events;
+    const route = AVSessionManager.castRoute;
+    if (route !== null) {
+      route.configure(events);
+    } else {
+      AVSessionManager.bindCast();
+    }
+  }
+
+  private static bindCast(): void {
+    const session = AVSessionManager.session;
+    const events = AVSessionManager.castEvents;
+    if (!AVSessionManager.activated || !session || !events || AVSessionManager.castRoute !== null) {
+      return;
+    }
+    const route = new SystemCastRoute(session, events);
+    AVSessionManager.castRoute = route;
+    void route.bind().then((): void => {
+      if (route === AVSessionManager.castRoute && route.ready) {
+        AVSessionManager.republish();
+      }
+    });
+  }
+
+  static allowCast(allowed: boolean): void {
+    if (AVSessionManager.castAllowed !== allowed) {
+      AVSessionManager.castAllowed = allowed;
+      AVSessionManager.republish();
+    }
+  }
+
+  static refreshCast(): void {
+    void AVSessionManager.castRoute?.refresh();
+  }
+
+  static async stopCast(): Promise<void> {
+    await AVSessionManager.castRoute?.stop();
+  }
+
+  private static republish(): void {
+    void AVSessionManager.pushMetadata(AVSessionManager.currentSong, AVSessionManager.lastLyricLine);
+  }
 
   static async init(context: common.UIAbilityContext, listener: SessionControlListener): Promise<void> {
     AVSessionManager.controlListener = listener;
     if (AVSessionManager.session !== null) {
       return;
     }
+    const generation = ++AVSessionManager.generation;
     try {
       const session = await avSession.createAVSession(context, 'NeriPlayer', 'audio');
+      if (generation !== AVSessionManager.generation) {
+        await session.destroy();
+        return;
+      }
       AVSessionManager.session = session;
       await session.activate();
+      if (session !== AVSessionManager.session) {
+        return;
+      }
       session.on('play', () => {
         AVSessionManager.controlListener?.onPlay();
       });
@@ -89,6 +151,9 @@ export class AVSessionManager {
       session.on('toggleFavorite', (assetId: string) => {
         AVSessionManager.controlListener?.onToggleFavorite(assetId);
       });
+      AVSessionManager.activated = true;
+      AVSessionManager.republish();
+      AVSessionManager.bindCast();
       await AVSessionManager.bindLaunchAbility(context, session);
       await AVSessionManager.declareMediaCenterControls(session);
       Logger.info('AVSessionManager initialized');
@@ -154,7 +219,14 @@ export class AVSessionManager {
    */
   static async release(): Promise<void> {
     const session = AVSessionManager.session;
+    AVSessionManager.generation++;
+    AVSessionManager.activated = false;
     AVSessionManager.session = null;
+    AVSessionManager.castRoute?.release();
+    AVSessionManager.castRoute = null;
+    AVSessionManager.castEvents = null;
+    AVSessionManager.castAllowed = false;
+    AVSessionManager.currentSong = null;
     AVSessionManager.lastLyricLine = '';
     AVSessionManager.currentLyric = '';
     AVSessionManager.durationMs = 0;
@@ -184,7 +256,22 @@ export class AVSessionManager {
 
   /** Stable across platforms: a bare numeric id would collide between sources. */
   static assetIdOf(song: SongItem): string {
-    return `${song.platform}:${song.id}:${song.mediaUri}`;
+    // Keep same-id local tracks distinct without publishing file paths or signed URLs.
+    return `${song.platform}:${song.id}:${stableSyncId(song.mediaUri)}`;
+  }
+
+  static castLyric(song: SongItem): string {
+    return AVSessionManager.currentSong === song && AVSessionManager.currentLyric.length > 0 ?
+      AVSessionManager.currentLyric : song.matchedLyric;
+  }
+
+  static clearMetadata(): void {
+    AVSessionManager.currentSong = null;
+    AVSessionManager.currentLyric = '';
+    AVSessionManager.lastLyricLine = '';
+    AVSessionManager.durationMs = 0;
+    AVSessionManager.castAllowed = false;
+    AVSessionManager.republish();
   }
 
   /**
@@ -211,6 +298,7 @@ export class AVSessionManager {
   static async updateMetadata(song: SongItem, durationMs: number): Promise<void> {
     AVSessionManager.lastLyricLine = '';
     AVSessionManager.currentLyric = '';
+    AVSessionManager.currentSong = song;
     AVSessionManager.durationMs = durationMs;
     await AVSessionManager.pushMetadata(song, '');
   }
@@ -250,21 +338,26 @@ export class AVSessionManager {
     await AVSessionManager.pushMetadata(song, line);
   }
 
-  private static async pushMetadata(song: SongItem, lyricLine: string): Promise<void> {
+  private static async pushMetadata(song: SongItem | null, lyricLine: string): Promise<void> {
     const session = AVSessionManager.session;
-    if (session === null) {
+    if (session === null || !AVSessionManager.activated) {
       return;
     }
     try {
-      await session.setAVMetadata(AVSessionManager.buildMetadata(song, lyricLine));
-    } catch (error) {
-      const e = error as Error;
-      Logger.warn(`AVSessionManager.pushMetadata failed: ${e.message}`);
+      const allowed = AVSessionManager.castAllowed && AVSessionManager.castRoute?.ready === true;
+      await session.setAVMetadata(AVSessionManager.buildMetadata(song, lyricLine, allowed));
+    } catch {
+      Logger.warn('AVSessionManager.pushMetadata failed');
     }
   }
 
-  private static buildMetadata(song: SongItem, lyricLine: string): avSession.AVMetadata {
+  static buildMetadata(song: SongItem | null, lyricLine: string, allowed: boolean): avSession.AVMetadata {
+    const filter = SystemCastPolicy.filter(song !== null, allowed);
+    if (song === null) {
+      return { assetId: 'np-empty', filter: filter };
+    }
     const metadata: avSession.AVMetadata = {
+      filter: filter,
       assetId: AVSessionManager.assetIdOf(song),
       title: song.displayName,
       artist: song.displayArtist,

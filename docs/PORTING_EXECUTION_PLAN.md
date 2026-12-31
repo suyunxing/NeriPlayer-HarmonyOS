@@ -227,6 +227,13 @@ fixture 从 Android JVM 测试（`app/src/test/`）摘取**小样本**内嵌进 
 
 ## 6. 里程碑任务看板
 
+### 原生音频投播（2026-12-31）
+
+- [x] 复用 audio AVSession 和系统选择器；接入直链、独立 FD、按需临时缓冲、播放交接、队列与房间互斥。无新增权限、依赖或持久化格式。
+- [x] API 26：`devecocli build --modules entry --build-mode debug`、`hvigorw assembleHap`（`entry@default`、`entry@ohosTest`）成功。`hvigorw test` 新增 28/28，通过数 1408 → 1436，原有 39 失败、3 错误名单无变化。`devecocli check lint` 0 error、65 warning、1 suggestion，与基线一致。NeriP26R 上 `aa test -s class ActsCastPlaybackTest` 5/5，系统面板打开/取消后同曲 0:19 不变。
+- [ ] 平板与手机横屏布局：本轮 `MatePad Pro 13` 两次启动均未取得可用 HDC 连接，手机旋转后窗口仍为 1256×2760；不记为通过。
+- [ ] 真机分别配 Cast+、DLNA 接收端验收；按 [原生能力 §9](HARMONYOS_NATIVE_FEATURES.md) 记录各音源、设备与控制回报。
+
 > 格式：`- [ ] Mx.y 任务名`。完成时改 `[x]` 并在下一行缩进追加 `- 证据：2026-MM-DD <命令/验证摘要>`。
 
 ### M1 播放核心补强（对齐「首个可交付垂直切片」，战略计划阶段 2）

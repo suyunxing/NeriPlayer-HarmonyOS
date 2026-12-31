@@ -9,10 +9,18 @@ import { HttpClient } from './HttpClient';
 export class StreamDownloadHeaders {
   responseCode: number = 0;
   contentLength: number = -1;
+  contentType: string = '';
+  contentRange: string = '';
   etag: string = '';
   lastModified: string = '';
   contentRangeStart: number = -1;
   acceptRanges: boolean = false;
+}
+
+/** Opt-in for whole-file consumers. Legacy resume/probe semantics stay unchanged. */
+export interface StrictStreamOptions {
+  deadlineMs: number;
+  bindAbort: (abort: () => void) => void;
 }
 
 export interface StreamDownloadCallbacks {
@@ -46,30 +54,58 @@ export class HttpStreamDownloader {
     validator: string,
     callbacks: StreamDownloadCallbacks,
     timeoutMs: number = 30000,
-    extraHeaders: Record<string, string> = {}
+    extraHeaders: Record<string, string> = {},
+    strict?: StrictStreamOptions
   ): Promise<number> {
     const request = http.createHttp();
     return new Promise<number>((resolve, reject) => {
       let received = 0;
-      let headersSeen = false;
+      let ended = false;
+      let timer = -1;
       let settled = false;
       // Latest response code known from the requestInStream promise. dataEnd
-      // may fire before that promise settles, in which case the download
-      // resolves 0 ("completed, code not yet known") — callers must treat a
-      // completed stream as success and validate by received size instead.
+      // may fire before that promise settles, in which case the
+      // legacy callers get 0. Strict callers must wait for both events.
       let responseCode = 0;
       const finish = (fn: () => void): void => {
         if (settled) {
           return;
         }
         settled = true;
-        // destroy() unregisters the stream listeners and frees the handle.
-        request.destroy();
+        if (timer !== -1) {
+          clearTimeout(timer);
+        }
+        try {
+          request.destroy();
+        } catch (error) {
+          // A failed destroy must not prevent settlement or propagate out of cancel().
+        }
         fn();
       };
       request.on('headersReceive', (rawHeader: Object) => {
-        headersSeen = true;
+        if (settled) {
+          return;
+        }
         const header = rawHeader as Record<string, string>;
+        if (strict !== undefined) {
+          const fields: Record<string, string> = {};
+          for (const key of Object.keys(header)) {
+            fields[key.toLowerCase()] = header[key];
+          }
+          const metadata = new StreamDownloadHeaders();
+          metadata.contentType = String(fields['content-type'] ?? '');
+          metadata.contentRange = String(fields['content-range'] ?? '');
+          const length = fields['content-length'];
+          if (length !== undefined) {
+            metadata.contentLength = /^\d+$/.test(String(length)) ? Number(length) : 0;
+          }
+          try {
+            callbacks.onHeaders(metadata);
+          } catch (error) {
+            finish(() => reject(new Error('invalid stream headers')));
+          }
+          return;
+        }
         const parsed = new StreamDownloadHeaders();
         parsed.etag = header['etag'] ?? '';
         parsed.lastModified = header['last-modified'] ?? '';
@@ -90,6 +126,9 @@ export class HttpStreamDownloader {
         callbacks.onHeaders(parsed);
       });
       request.on('dataReceive', (chunk: ArrayBuffer) => {
+        if (settled) {
+          return;
+        }
         received += chunk.byteLength;
         if (!callbacks.onData(chunk, received)) {
           finish(() => reject(new Error('aborted')));
@@ -97,12 +136,15 @@ export class HttpStreamDownloader {
         }
       });
       request.on('dataReceiveProgress', (info: http.DataReceiveProgressInfo) => {
-        if (callbacks.onProgress !== undefined) {
+        if (!settled && callbacks.onProgress !== undefined) {
           callbacks.onProgress(info.receiveSize, info.totalSize);
         }
       });
       request.on('dataEnd', () => {
-        finish(() => resolve(responseCode));
+        ended = true;
+        if (strict === undefined || responseCode !== 0) {
+          finish(() => resolve(responseCode));
+        }
       });
       const header: Record<string, string> = {
         'User-Agent': HttpClient.DEFAULT_UA
@@ -116,28 +158,50 @@ export class HttpStreamDownloader {
           header['If-Range'] = validator;
         }
       }
-      request.requestInStream(url, {
+      const options: http.HttpRequestOptions = {
         method: http.RequestMethod.GET,
         header: header,
         connectTimeout: timeoutMs,
         readTimeout: timeoutMs,
         usingProxy: HttpClient.usingProxyValue()
-      }).then((code: number) => {
-        responseCode = code;
-        if (code >= 200 && code < 300) {
-          // dataEnd normally settles the promise with the recorded code;
-          // this timeout only guards stacks that skip dataEnd.
-          setTimeout(() => finish(() => resolve(code)), 1000);
-          return;
-        }
-        finish(() => resolve(code));
-      }).catch((error: BusinessError) => {
-        if (!headersSeen) {
-          finish(() => reject(new Error(`HTTP stream failed: code=${error.code} message=${error.message}`)));
-        } else {
-          finish(() => reject(new Error(`HTTP stream failed: code=${error.code} message=${error.message}`)));
-        }
-      });
+      };
+      if (strict !== undefined) {
+        options.maxRedirects = 0;
+        options.usingCache = false;
+        timer = setTimeout(() => finish(() => reject(new Error('stream timeout'))), strict.deadlineMs);
+        strict.bindAbort(() => finish(() => reject(new Error('aborted'))));
+      }
+      try {
+        request.requestInStream(url, options).then((code: number) => {
+          if (settled) {
+            return;
+          }
+          responseCode = code;
+          if (strict !== undefined) {
+            if (code !== 200 && code !== 206) {
+              finish(() => reject(new Error('invalid stream status')));
+            } else if (ended) {
+              finish(() => resolve(code));
+            }
+            return;
+          }
+          if (code >= 200 && code < 300) {
+            // dataEnd normally settles the promise with the recorded code;
+            // this timeout only guards stacks that skip dataEnd.
+            setTimeout(() => finish(() => resolve(code)), 1000);
+            return;
+          }
+          finish(() => resolve(code));
+        }).catch((error: BusinessError) => {
+          if (strict !== undefined) {
+            finish(() => reject(new Error('stream failed')));
+          } else {
+            finish(() => reject(new Error(`HTTP stream failed: code=${error.code} message=${error.message}`)));
+          }
+        });
+      } catch (error) {
+        finish(() => reject(new Error('stream setup failed')));
+      }
     });
   }
 

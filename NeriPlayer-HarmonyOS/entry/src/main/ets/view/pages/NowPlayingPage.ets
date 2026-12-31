@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0
 
 import { curves, SymbolGlyphModifier, LengthMetrics, window } from '@kit.ArkUI';
+import { AVCastPicker } from '@kit.AVSessionKit';
 import { SongItem } from '../../model/SongItem';
 import { MusicPlatform } from '../../model/MusicPlatform';
 import { BiliApi } from '../../network/BiliApi';
@@ -10,7 +11,7 @@ import { QueueState } from '../../model/QueueState';
 import { LyricDispatcher } from '../../lyrics/LyricDispatcher';
 import { LyricLineTracker } from '../../lyrics/LyricLineTracker';
 import { PlayerManager } from '../../player/PlayerManager';
-import { PlaybackStatus, RepeatMode } from '../../player/PlaybackConstants';
+import { PlaybackConstants, PlaybackStatus, RepeatMode } from '../../player/PlaybackConstants';
 import { Theme } from '../Theme';
 import { DynamicTheme } from '../theme/DynamicTheme';
 import { CommentSource } from '../../model/CommentModels';
@@ -70,6 +71,13 @@ export struct NowPlayingPage {
   @StorageLink('player.shuffle') shuffle: boolean = false;
   @StorageLink('player.repeatMode') repeatMode: number = RepeatMode.ALL;
   @StorageLink('player.speed') speed: number = 1.0;
+  @StorageProp(PlaybackConstants.CAST_AVAILABLE) castAvailable: boolean = false;
+  @StorageProp(PlaybackConstants.CAST_PHASE) castPhase: string = 'local';
+  @StorageProp(PlaybackConstants.CAST_DEVICE) castDevice: string = '';
+  @StorageProp(PlaybackConstants.CAST_PROGRESS) castProgress: number = -1;
+  @StorageProp(PlaybackConstants.CAST_CAN_SEEK) castCanSeek: boolean = false;
+  @StorageProp(PlaybackConstants.CAST_CAN_SPEED) castCanSpeed: boolean = false;
+  @StorageProp('listenTogether.inRoom') inRoom: boolean = false;
   @StorageLink('player.queueJson') queueJson: string = '';
   // Published by PlayerManager rather than read locally, so toggling from the
   // media control center keeps this button in sync (M10.1).
@@ -440,16 +448,60 @@ export struct NowPlayingPage {
     return this.repeatMode === RepeatMode.ALL ? '列表循环，点击切换' : '顺序播放，点击切换';
   }
 
+  @Builder
+  castPickerIcon() {
+    Stack() {
+      Image($r('app.media.ic_cast_24'))
+        .width(this.controlIconSize(20))
+        .height(this.controlIconSize(20))
+        .fillColor(this.castPhase === 'remote' ? this.im().primary : this.im().textPrimary)
+    }
+    .width(this.controlButtonSize(40))
+    .height(this.controlButtonSize(40))
+    .borderRadius(this.controlButtonSize(40) / 2)
+    .backgroundColor(Theme.tagBg(Theme.isDark()))
+  }
+
+  private castTitle(phase: string, device: string, progress: number): ResourceStr {
+    switch (phase) {
+      case 'connecting':
+        return $r('app.string.cast_connecting');
+      case 'preparing':
+        return progress >= 0 ? $r('app.string.cast_preparing_progress', `${Math.round(progress)}%`) :
+          $r('app.string.cast_preparing');
+      case 'remote':
+        return device.length > 0 ? $r('app.string.cast_remote_device', device) : $r('app.string.cast_remote');
+      case 'returning':
+        return $r('app.string.cast_returning');
+      case 'failed':
+        return $r('app.string.cast_failed');
+      default:
+        return '正在播放';
+    }
+  }
+
+  private seekFromPage(timeMs: number): void {
+    if (this.castPhase === 'remote' && !this.castCanSeek) {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.cast_seek_unsupported') });
+      return;
+    }
+    void PlayerManager.seekTo(timeMs);
+  }
+
   /** 倍速是六档单选：锚定菜单替代原来的循环点击（UX 规范）。 */
   @Builder
   speedMenuBuilder() {
     Menu() {
-      ForEach(SPEED_STEPS, (speedValue: number) => {
-        MenuItem({ content: speedValue === 1.0 ? '1.0x' : `${speedValue}x` })
-          .selected(this.speed === speedValue)
-          .selectIcon(true)
-          .onClick(() => PlayerManager.setSpeed(speedValue))
-      }, (speedValue: number) => `${speedValue}`)
+      if (this.castPhase === 'remote' && !this.castCanSpeed) {
+        MenuItem({ content: $r('app.string.cast_speed_unsupported') }).enabled(false)
+      } else {
+        ForEach(SPEED_STEPS, (speedValue: number) => {
+          MenuItem({ content: speedValue === 1.0 ? '1.0x' : `${speedValue}x` })
+            .selected(this.speed === speedValue)
+            .selectIcon(true)
+            .onClick(() => PlayerManager.setSpeed(speedValue))
+        }, (speedValue: number) => `${speedValue}`)
+      }
     }
   }
 
@@ -584,6 +636,18 @@ export struct NowPlayingPage {
   @Builder
   songMenuBuilder() {
     Menu() {
+      if (this.castPhase === 'remote' || this.castPhase === 'connecting' || this.castPhase === 'preparing' ||
+        (this.castPhase === 'failed' && PlayerManager.isCasting())) {
+        MenuItem({
+          content: this.castPhase === 'connecting' || this.castPhase === 'preparing' ?
+            $r('app.string.cast_cancel_prepare') : $r('app.string.cast_return_local')
+        }).onClick(() => {
+          const stop = this.castPhase === 'preparing' ? PlayerManager.cancelCast() : PlayerManager.returnFromCast();
+          stop.catch(() => {
+            this.getUIContext().getPromptAction().showToast({ message: $r('app.string.cast_error') });
+          });
+        })
+      }
       MenuItem({
         symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.magnifyingglass')).fontSize(22),
         content: '匹配歌曲信息'
@@ -743,15 +807,29 @@ export struct NowPlayingPage {
               Router.pop();
             }
           })
-          if (this.lyricsMode) {
+          if (this.lyricsMode && this.castPhase === 'local') {
             Blank().layoutWeight(1)
           } else {
-            Text('正在播放')
+            Text(this.castTitle(this.castPhase, this.castDevice, this.castProgress))
               .fontSize(16)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.im().textPrimary)
               .layoutWeight(1)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
               .textAlign(TextAlign.Center)
+          }
+          // 系统面板的宿主必须独立于 Swiper 及歌词/封面分支。房内由 AVSession 过滤远端协议。
+          if (this.castAvailable && canIUse('SystemCapability.Multimedia.AVSession.AVCast')) {
+            AVCastPicker({
+              sessionType: 'audio',
+              customPicker: () => this.castPickerIcon()
+            })
+              .width(this.controlButtonSize(40))
+              .height(this.controlButtonSize(40))
+              .accessibilityText(this.inRoom ? $r('app.string.cast_output_only') : $r('app.string.cast_picker'))
+          }
+          if (!this.lyricsMode) {
             Button() {
               Image($r('app.media.ic_group_24'))
                 .width(this.controlIconSize(20))
@@ -885,7 +963,7 @@ export struct NowPlayingPage {
               lyrics: this.lyrics,
               lyricPlatform: this.song().platform,
               lyricSource: this.lyricSource,
-              onSeek: (timeMs: number) => PlayerManager.seekTo(timeMs),
+              onSeek: (timeMs: number) => this.seekFromPage(timeMs),
               // Lyric scrubbing previews the centered line's time in the shared
               // label channel (same previewMs the waveform drag uses); playback
               // itself is untouched until a line is tapped.
@@ -929,7 +1007,7 @@ export struct NowPlayingPage {
                 // 直读被跟踪的 coverScheme，取色变化即时重染。
                 unplayedColor: this.im().secondary,
                 playedColor: this.im().primary,
-                onSeek: (ms: number) => PlayerManager.seekTo(ms),
+                onSeek: (ms: number) => this.seekFromPage(ms),
                 onPreview: (fraction: number) => {
                   this.previewMs = fraction >= 0 ? Math.round(fraction * Math.max(1, this.durationMs)) : -1;
                 }
@@ -1029,7 +1107,8 @@ export struct NowPlayingPage {
                 .width(this.controlButtonSize(44))
                 .height(this.controlButtonSize(44))
                 .justifyContent(FlexAlign.Center)
-                .accessibilityText(`播放速度 ${this.speed} 倍，点击选择`)
+                .accessibilityText(this.castPhase === 'remote' && !this.castCanSpeed ?
+                  $r('app.string.cast_speed_unsupported') : $r('app.string.cast_speed_label', `${this.speed}`))
                 .bindMenu(this.speedMenuBuilder)
 
                 Column() {
