@@ -189,9 +189,10 @@ git push
 - `harmonyos-ci.yml`：push/PR 到 main/dev/su 时跑构建与单测诊断（API 26 工具链 `ErBWs/setup-ohos@v2` version `26.0.0.821`）。工程 2026-09-07 起全量迁移 API 26（`compatibleSdkVersion: "26.0.0"`），CI 工具链必须与之一致，低于 26.0.0.821 会在 hvigor 配置校验报 00306042。
 - `gitleaks.yml`：**密钥泄漏扫描（2026-09-16 新增）**。每次 push/PR 跑 gitleaks（内建默认规则），扫描新增提交中疑似密钥/Token，命中即失败；不设 paths 过滤。存量误报基线（公开 Web 客户端常量、UI dump 控件 key、WBI 测试向量）在 `.gitleaksignore`（指纹=commit:file:rule:line，仅对历史那一行生效），`.gitleaks.toml` 只做 `[extend] useDefault`。
 - 仓库根 `.coderabbit.yaml`：CodeRabbit AI 审查配置（path_filters 排除参照快照/ASCF/解包目录，path_instructions 注入 ArkTS 审查规则）。生效需在 GitHub 安装 CodeRabbit App；私有仓库收费、公开仓库免费——未安装前该文件不生效。
-- `harmonyos-release.yml`：**发布流水线（2026-09-08 新增）**。push `vX.Y.Z` 格式 tag（或 workflow_dispatch 指定已存在 tag）→ 把版本号写入 `AppScope/app.json5`（versionName=tag 去 v，versionCode=三段乘权，如 1.0.1→1000001）→ release 构建 → 未签名 HAP + `SHA256SUMS.txt` + `INSTALL.md`（自行签名安装指南）上传为 GitHub Release。
+- `harmonyos-release.yml`：**发布流水线（2026-09-08 新增）**。推送正式或预发布标签（或 workflow_dispatch 指定已存在的标签）→ 把版本号写入 `AppScope/app.json5`（versionName=tag 去 v，versionCode=三段乘权，如 1.0.1→1000001）→ release 构建 → 未签名 HAP + `SHA256SUMS.txt` + `INSTALL.md`（自行签名安装指南）上传为 GitHub Release。
 - **发布红线**：Release 产物永远是 **unsigned** HAP；签名材料、口令、设备 UDID 不得进 GitHub（含 Secrets）。接收人按 `INSTALL.md` 用自己的调试证书签名安装。AGC 正式发布证书属用户个人资产，未经用户明确操作不引入流水线。
-- 打正式 tag 属「修改版本号/生成发布产物」级别操作，须用户明确要求；测试验证用 `-rc` 后缀 tag 且事后清理。
+- 发版前按 `docs/RELEASE_CHECKLIST.md` §8.1 比对目标稳定版与待发提交。新增兼容功能升次版本：迭代期 `vX.Y.0-beta.N`，功能冻结后才用 `vX.Y.0-rc.N`，RC 只修 Bug，转正去掉后缀。正式版发布后的纯修复递增补丁号 `vX.Y.1`、`vX.Y.2`；不兼容变更升主版本。不要把「测试版」一律叫 RC。
+- 创建或推送发布标签须用户明确要求。保留已发布的标签与 Release；验证命名规则时用离线样例，不推送临时标签。
 
 
 ## 服务器开发环境（Azure Linux，2026-09-06 起可用）

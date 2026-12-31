@@ -350,7 +350,9 @@ export function parseBiliSeriesArchivePage(
 export function parseBiliCollectionArchivePage(
   data: Record<string, Object>,
   seasonId: number,
-  mid: number
+  mid: number,
+  requestedPage: number = 1,
+  requestedPageSize: number = 0
 ): BiliCollectionArchivePage {
   const out = new BiliCollectionArchivePage();
   const meta = recordOf(data['meta']) ?? {} as Record<string, Object>;
@@ -384,7 +386,12 @@ export function parseBiliCollectionArchivePage(
       }
     }
   }
-  out.hasMore = out.meta.total > out.items.length;
+  // The total is for the whole season, not for each response. Count raw slots
+  // rather than filtered videos, and stop even if an empty page repeats total.
+  const rawCount = Array.isArray(archivesRaw) ? (archivesRaw as Object[]).length : 0;
+  const reportedSize = page === null ? 0 : numberOf(page['page_size'] ?? page['size']);
+  const size = reportedSize > 0 ? reportedSize : (requestedPageSize > 0 ? requestedPageSize : rawCount);
+  out.hasMore = rawCount > 0 && Math.max(1, requestedPage) * size < total;
   return out;
 }
 

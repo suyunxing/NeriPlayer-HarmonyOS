@@ -10,11 +10,11 @@ import { importPlaylistSelection } from '../components/PlaylistImportActions';
 import { BiliApi } from '../../network/BiliApi';
 import { BiliFavFolderSummary, BiliFavMedia, biliFavMediaToSongItem } from '../../network/BiliFavParser';
 import { PlayerManager } from '../../player/PlayerManager';
-import { resolvePlaylistPlaybackStartIndex } from '../../player/queue/QueueEngine';
 import { Theme } from '../Theme';
 import { AccentScheme } from '../theme/AccentScheme';
 import {
   BiliPlayIntentGuard,
+  prefetchBiliPlayback,
   buildBiliPartSongs,
   encodeBiliPartRows,
   shouldOpenBiliPartsPicker
@@ -50,6 +50,7 @@ export struct BiliFavPage {
   @State totalCount: number = 0;
   @State loading: boolean = true;
   @State loadingMore: boolean = false;
+  @State preparingPlay: boolean = false;
   @State loadError: string = '';
   @State importing: boolean = false;
   @State showImportDialog: boolean = false;
@@ -80,6 +81,9 @@ export struct BiliFavPage {
   private page: number = 1;
   private hasMore: boolean = false;
   private seenBvids: Set<string> = new Set();
+  private lastPageError: string = '';
+  /** In-flight next-page fetch shared by manual loadMore and auto ensureAllLoaded. */
+  private pageInFlight: Promise<boolean> | null = null;
 
   private mediaId(): number {
     const id = Number(this.favParam);
@@ -106,7 +110,7 @@ export struct BiliFavPage {
     }
     // 领取当前播放意图代号：探测等待期间若用户点「全部播放/随机播放」或选分 P，
     // 代号推进，本次探测返回后直接丢弃，不再开面板或回退播放覆盖新操作。
-    const intent = this.playIntent.next();
+    const intent = this.nextPlayIntent();
     const songs = this.songs;
     if (!shouldOpenBiliPartsPicker(song)) {
       PlayerManager.playPlaylist(songs, index);
@@ -151,7 +155,7 @@ export struct BiliFavPage {
     if (index < 0 || index >= this.partsSongs.length) {
       return;
     }
-    this.playIntent.next();
+    this.nextPlayIntent();
     PlayerManager.playPlaylist(this.partsSongs, index);
     Router.push(Router.NOW_PLAYING);
   }
@@ -207,37 +211,107 @@ export struct BiliFavPage {
     this.songs = next;
   }
 
-  private async loadMore(): Promise<void> {
-    if (!this.hasMore || this.loadingMore || this.loading) {
-      return;
+  /**
+   * Fetches and merges one next page. Caller owns loadingMore/preparingPlay
+   * serialization; failure is reported via return value + lastPageError and
+   * never flips the page into the full-screen loadError state.
+   */
+  private async loadOneMorePage(): Promise<boolean> {
+    if (!this.hasMore) {
+      return true;
     }
-    this.loadingMore = true;
     try {
       const next = await BiliApi.getFavFolderPage(this.mediaId(), this.page + 1);
       this.page += 1;
       this.hasMore = next.hasMore;
       this.appendItems(next.items.map((media) => biliFavMediaToSongItem(media)));
+      return true;
     } catch (error) {
-      const e = error as Error;
-      promptAction.openToast({ message: `加载更多失败：${e.message}` });
+      this.lastPageError = (error as Error).message;
+      return false;
     }
-    this.loadingMore = false;
   }
 
-  private playAll(shuffle: boolean): void {
+  /**
+   * Single-flight next-page fetch: manual loadMore() and auto ensureAllLoaded()
+   * share the same in-flight promise so the same page is never requested twice
+   * (overlapping requests would double-increment page and skip a page).
+   */
+  private requestNextPage(): Promise<boolean> {
+    if (this.pageInFlight !== null) {
+      return this.pageInFlight;
+    }
+    if (!this.hasMore) {
+      return Promise.resolve(true);
+    }
+    const task: Promise<boolean> = this.loadOneMorePage().then((ok: boolean): boolean => {
+      this.pageInFlight = null;
+      return ok;
+    });
+    this.pageInFlight = task;
+    return task;
+  }
+
+  private async loadMore(): Promise<void> {
+    if (!this.hasMore || this.loadingMore || this.loading || this.preparingPlay) {
+      return;
+    }
+    this.loadingMore = true;
+    try {
+      const ok = await this.requestNextPage();
+      if (!ok && !this.preparingPlay) {
+        promptAction.openToast({ message: `加载更多失败：${this.lastPageError}` });
+      }
+    } finally {
+      this.loadingMore = false;
+    }
+  }
+
+  /**
+   * Pre-play pagination completion: avoids starting shuffle over only the
+   * first loaded page while later pages stay missing. Reuses any in-flight
+   * manual page request instead of polling and starting an overlapping fetch;
+   * bound to playIntent so leaving the page or another action cancels it.
+   */
+  private async ensureAllLoaded(intent: number): Promise<void> {
+    this.preparingPlay = true;
+    try {
+      const complete = await prefetchBiliPlayback(this.playIntent, intent,
+        () => this.hasMore, () => this.songs.length, () => this.requestNextPage());
+      if (!complete && this.playIntent.isCurrent(intent)) {
+        promptAction.openToast({ message: $r('app.string.bili_play_partial', this.songs.length) });
+      }
+    } finally {
+      // A cancelled request can finish after the next intent has acquired the lock.
+      if (this.playIntent.isCurrent(intent)) {
+        this.preparingPlay = false;
+      }
+    }
+  }
+
+  private nextPlayIntent(): number {
+    this.preparingPlay = false;
+    return this.playIntent.next();
+  }
+
+  private async playAll(shuffle: boolean): Promise<void> {
+    if (this.preparingPlay) {
+      return;
+    }
     if (this.songs.length === 0) {
       promptAction.openToast({ message: '收藏夹为空' });
       return;
     }
-    const startIndex = resolvePlaylistPlaybackStartIndex(
-      this.songs.length,
-      shuffle,
-      Math.floor(Math.random() * this.songs.length)
-    );
     // 新的播放意图：尚未返回的行点击分 P 探测立即失效（旧探测不弹面板/不覆盖播放）。
-    this.playIntent.next();
+    const intent = this.nextPlayIntent();
+    await this.ensureAllLoaded(intent);
+    if (!this.playIntent.isCurrent(intent)) {
+      return;
+    }
+    const songs = this.songs;
+    const startIndex = PlayerManager.resolveShuffleStartIndex(songs, shuffle);
     PlayerManager.setShuffle(shuffle);
-    PlayerManager.playPlaylist(this.songs, startIndex);
+    PlayerManager.playPlaylist(songs, startIndex);
   }
 
   private openImportDialog(): void {
@@ -337,13 +411,13 @@ export struct BiliFavPage {
                     : `Bilibili · ${this.songs.length} 条`
                 }) {
                   HeaderPill({
-                    label: '全部播放',
+                    label: this.preparingPlay ? '正在加载全部歌曲…' : '全部播放',
                     filled: true,
-                    onTap: (): void => this.playAll(false)
+                    onTap: (): void => { void this.playAll(false); }
                   })
                   HeaderPill({
-                    label: '随机播放',
-                    onTap: (): void => this.playAll(true)
+                    label: this.preparingPlay ? '正在加载全部歌曲…' : '随机播放',
+                    onTap: (): void => { void this.playAll(true); }
                   })
                   HeaderPill({
                     label: '导入',
@@ -440,9 +514,12 @@ export struct BiliFavPage {
     .bindToScrollable([this.scroller])
     .backgroundColor(Color.Transparent)
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+    .onWillHide(() => {
+      this.nextPlayIntent();
+    })
     .onWillDisappear(() => {
       // 离开页面即作废未返回的分 P 探测：旧请求返回后不得再弹面板或覆盖当前播放。
-      this.playIntent.next();
+      this.nextPlayIntent();
       Router.notifyReturned();
     })
   }

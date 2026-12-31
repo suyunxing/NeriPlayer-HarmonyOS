@@ -146,6 +146,16 @@ export default function BiliUploaderSpaceTest() {
       expect(empty.hasMore).assertFalse();
     });
 
+    it('collectionStopsAtLastRequestedPageEvenWithFilteredSlotsAndStaleTotals', 0, () => {
+      const response = data('{"page":{"total":31},"archives":[{"aid":1,"bvid":"BV1","title":"a"}]}');
+      expect(parseBiliCollectionArchivePage(response, 1, 2, 1, 30).hasMore).assertTrue();
+      expect(parseBiliCollectionArchivePage(response, 1, 2, 2, 30).hasMore).assertFalse();
+      const empty = data('{"meta":{"total":1000},"archives":[]}');
+      expect(parseBiliCollectionArchivePage(empty, 1, 2, 3, 30).hasMore).assertFalse();
+      const capped = data('{"page":{"total":31,"page_size":10},"archives":[{}]}');
+      expect(parseBiliCollectionArchivePage(capped, 1, 2, 2, 30).hasMore).assertTrue();
+    });
+
     it('imageAndDurationHelpers', 0, () => {
       expect(normalizeBiliImageUrl('  //i0.hdslb.com/a.jpg ')).assertEqual('https://i0.hdslb.com/a.jpg');
       expect(normalizeBiliImageUrl('http://i0.hdslb.com/a.jpg')).assertEqual('https://i0.hdslb.com/a.jpg');

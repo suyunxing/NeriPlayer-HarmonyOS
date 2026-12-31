@@ -13,11 +13,11 @@ import {
   biliUploaderVideoToSongItem
 } from '../../network/BiliUploaderSpace';
 import { PlayerManager } from '../../player/PlayerManager';
-import { resolvePlaylistPlaybackStartIndex } from '../../player/queue/QueueEngine';
 import { Theme } from '../Theme';
 import { AccentScheme } from '../theme/AccentScheme';
 import {
   BiliPlayIntentGuard,
+  prefetchBiliPlayback,
   buildBiliPartSongs,
   encodeBiliPartRows,
   shouldOpenBiliPartsPicker
@@ -57,6 +57,7 @@ export struct BiliUploaderPage {
   @State contentsHasMore: boolean = false;
   @State videosLoadingMore: boolean = false;
   @State contentsLoadingMore: boolean = false;
+  @State preparingPlay: boolean = false;
   /** B 站多 P 视频的分 P 选择面板（点击单行视频时按需加载）。 */
   @State partsSheetOpen: boolean = false;
   @State partsTitle: string = '';
@@ -74,6 +75,9 @@ export struct BiliUploaderPage {
   private videoPage: number = 1;
   private contentPage: number = 1;
   private seenContentIds: Set<number> = new Set();
+  private lastVideoPageError: string = '';
+  /** In-flight next-video-page fetch shared by manual loadMoreVideos and auto ensureAllLoaded. */
+  private videoPageInFlight: Promise<boolean> | null = null;
 
   onSongsChanged(): void {
     this.songsDs.reset(this.songs);
@@ -170,22 +174,79 @@ export struct BiliUploaderPage {
     }
   }
 
-  private async loadMoreVideos(): Promise<void> {
-    if (!this.videosHasMore || this.videosLoadingMore || this.loading) {
-      return;
+  /** Fetches one more video page; caller owns videosLoadingMore serialization. */
+  private async loadOneMoreVideoPage(): Promise<boolean> {
+    if (!this.videosHasMore) {
+      return true;
     }
-    this.videosLoadingMore = true;
     try {
       const page = await BiliApi.getUploaderVideos(this.mid(), this.videoPage + 1);
       this.videoPage = page.page;
       this.videosHasMore = page.hasMore;
       this.appendVideos(page.items);
       this.remapSongs();
+      return true;
     } catch (error) {
-      const e = error as Error;
-      promptAction.openToast({ message: `加载更多失败：${e.message}` });
+      this.lastVideoPageError = (error as Error).message;
+      return false;
     }
-    this.videosLoadingMore = false;
+  }
+
+  /**
+   * Single-flight next-video-page fetch: manual loadMoreVideos() and auto
+   * ensureAllLoaded() share the same in-flight promise so the same page is
+   * never requested twice and a late response cannot roll videoPage back.
+   */
+  private requestNextVideoPage(): Promise<boolean> {
+    if (this.videoPageInFlight !== null) {
+      return this.videoPageInFlight;
+    }
+    if (!this.videosHasMore) {
+      return Promise.resolve(true);
+    }
+    const task: Promise<boolean> = this.loadOneMoreVideoPage().then((ok: boolean): boolean => {
+      this.videoPageInFlight = null;
+      return ok;
+    });
+    this.videoPageInFlight = task;
+    return task;
+  }
+
+  private async loadMoreVideos(): Promise<void> {
+    if (!this.videosHasMore || this.videosLoadingMore || this.loading || this.preparingPlay) {
+      return;
+    }
+    this.videosLoadingMore = true;
+    try {
+      const ok = await this.requestNextVideoPage();
+      if (!ok && !this.preparingPlay) {
+        promptAction.openToast({ message: `加载更多失败：${this.lastVideoPageError}` });
+      }
+    } finally {
+      this.videosLoadingMore = false;
+    }
+  }
+
+  /** Pre-play video pagination completion bound to the play intent token. */
+  private async ensureAllLoaded(intent: number): Promise<void> {
+    this.preparingPlay = true;
+    try {
+      const complete = await prefetchBiliPlayback(this.playIntent, intent,
+        () => this.videosHasMore, () => this.songs.length, () => this.requestNextVideoPage());
+      if (!complete && this.playIntent.isCurrent(intent)) {
+        promptAction.openToast({ message: $r('app.string.bili_play_partial', this.songs.length) });
+      }
+    } finally {
+      // A cancelled request can finish after the next intent has acquired the lock.
+      if (this.playIntent.isCurrent(intent)) {
+        this.preparingPlay = false;
+      }
+    }
+  }
+
+  private nextPlayIntent(): number {
+    this.preparingPlay = false;
+    return this.playIntent.next();
   }
 
   private async loadMoreContents(): Promise<void> {
@@ -205,24 +266,31 @@ export struct BiliUploaderPage {
     this.contentsLoadingMore = false;
   }
 
-  private playAll(shuffle: boolean): void {
+  private async playAll(shuffle: boolean): Promise<void> {
+    if (this.preparingPlay) {
+      return;
+    }
     if (this.songs.length === 0) {
       promptAction.openToast({ message: '该 UP 主没有可播放的投稿' });
       return;
     }
-    const startIndex = resolvePlaylistPlaybackStartIndex(
-      this.songs.length,
-      shuffle,
-      Math.floor(Math.random() * this.songs.length)
-    );
     // 新的播放意图：尚未返回的行点击分 P 探测立即失效（旧探测不弹面板/不覆盖播放）。
-    this.playIntent.next();
+    const intent = this.nextPlayIntent();
+    await this.ensureAllLoaded(intent);
+    if (!this.playIntent.isCurrent(intent)) {
+      return;
+    }
+    const songs = this.songs;
+    const startIndex = PlayerManager.resolveShuffleStartIndex(songs, shuffle);
     PlayerManager.setShuffle(shuffle);
-    PlayerManager.playPlaylist(this.songs, startIndex);
+    PlayerManager.playPlaylist(songs, startIndex);
     Router.push(Router.NOW_PLAYING);
   }
 
   private openContent(content: BiliUploaderContent): void {
+    // 打开合集/系列页是压栈隐藏而非销毁；先作废在途的播放预取意图，避免旧
+    // playAll() 分页完成后在合集页上启动投稿播放覆盖用户当前操作。
+    this.nextPlayIntent();
     Router.push(Router.BILI_COLLECTION, JSON.stringify({
       kind: content.kind === BiliUploaderContentKind.SERIES ? 'series' : 'collection',
       id: content.id,
@@ -247,7 +315,7 @@ export struct BiliUploaderPage {
     }
     // 领取当前播放意图代号：探测等待期间若用户点「全部播放/随机播放」或选分 P，
     // 代号推进，本次探测返回后直接丢弃，不再开面板或回退播放覆盖新操作。
-    const intent = this.playIntent.next();
+    const intent = this.nextPlayIntent();
     const songs = this.songs;
     if (!shouldOpenBiliPartsPicker(song)) {
       PlayerManager.playPlaylist(songs, index);
@@ -292,7 +360,7 @@ export struct BiliUploaderPage {
     if (index < 0 || index >= this.partsSongs.length) {
       return;
     }
-    this.playIntent.next();
+    this.nextPlayIntent();
     PlayerManager.playPlaylist(this.partsSongs, index);
     Router.push(Router.NOW_PLAYING);
   }
@@ -330,7 +398,10 @@ export struct BiliUploaderPage {
       .borderRadius(17)
       .clickEffect({ level: ClickEffectLevel.LIGHT })
       .onClick(() => {
-        this.tab = index;
+        if (this.tab !== index) {
+          this.nextPlayIntent();
+          this.tab = index;
+        }
       })
   }
 
@@ -466,13 +537,13 @@ export struct BiliUploaderPage {
             ListItem() {
               Row({ space: 10 }) {
                 HeaderPill({
-                  label: '全部播放',
+                  label: this.preparingPlay ? '正在加载全部歌曲…' : '全部播放',
                   filled: true,
-                  onTap: (): void => this.playAll(false)
+                  onTap: (): void => { void this.playAll(false); }
                 })
                 HeaderPill({
-                  label: '随机播放',
-                  onTap: (): void => this.playAll(true)
+                  label: this.preparingPlay ? '正在加载全部歌曲…' : '随机播放',
+                  onTap: (): void => { void this.playAll(true); }
                 })
               }
               .padding({ bottom: 10 })
@@ -594,9 +665,12 @@ export struct BiliUploaderPage {
     .bindToScrollable([this.scroller])
     .backgroundColor(Color.Transparent)
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+    .onWillHide(() => {
+      this.nextPlayIntent();
+    })
     .onWillDisappear(() => {
       // 离开页面即作废未返回的分 P 探测：旧请求返回后不得再弹面板或覆盖当前播放。
-      this.playIntent.next();
+      this.nextPlayIntent();
       Router.notifyReturned();
     })
   }

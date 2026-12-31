@@ -68,6 +68,11 @@ export class QueueEngine {
   private bag: number[] = [];
   private history: number[] = [];
   private future: number[] = [];
+  /**
+   * True when the bag holds a pre-planned cycle order with the next track at
+   * the end (bag[bag.length - 1]); false for the legacy uniform shuffle bag.
+   */
+  private plannedShuffle: boolean = false;
   private queueSize: number = 0;
   private random: SeededRandom;
 
@@ -125,6 +130,81 @@ export class QueueEngine {
       bag[j] = tmp;
     }
     this.bag = bag;
+    this.plannedShuffle = false;
+  }
+
+  /**
+   * Installs a planned cycle in play order (order[0] plays next). Filters
+   * out-of-range, duplicate and current-track entries, then reverses so the
+   * next track sits at the end of the bag.
+   */
+  setShuffleOrder(order: number[]): void {
+    const clean: number[] = [];
+    // Explicit next-up and rollback entries already have a place in playback.
+    const seen: Set<number> = new Set<number>(this.future);
+    for (const value of order) {
+      if (!Number.isInteger(value) || value < 0 || value >= this.queueSize ||
+        value === this.currentIndex || seen.has(value)) {
+        continue;
+      }
+      seen.add(value);
+      clean.push(value);
+    }
+    clean.reverse();
+    this.bag = clean;
+    this.plannedShuffle = true;
+  }
+
+  /**
+   * Restores a persisted engine-internal bag (next track at the end, unlike
+   * setShuffleOrder's play-order input) plus the parked future stack (last
+   * element is the next track, matching getFuture()). Marks the bag as planned.
+   * Future is a replay trajectory: duplicates and the current index are kept
+   * (only out-of-range values and bag overlaps are dropped).
+   */
+  restoreShufflePlan(plan: number[], future: number[] = []): void {
+    const clean: number[] = [];
+    const seen: Set<number> = new Set<number>();
+    for (const value of plan) {
+      if (!Number.isInteger(value) || value < 0 || value >= this.queueSize ||
+        value === this.currentIndex || seen.has(value)) {
+        continue;
+      }
+      seen.add(value);
+      clean.push(value);
+    }
+    const cleanFuture: number[] = [];
+    for (const value of future) {
+      if (!Number.isInteger(value) || value < 0 || value >= this.queueSize || seen.has(value)) {
+        continue;
+      }
+      cleanFuture.push(value);
+    }
+    this.bag = clean;
+    this.future = cleanFuture;
+    this.plannedShuffle = true;
+  }
+
+  isPlannedShuffle(): boolean {
+    return this.plannedShuffle;
+  }
+
+  /**
+   * Inserts a newly appended queue index into the remaining planned bag.
+   * nextOffset = 0 plays immediately next; bag.length plays last this cycle.
+   * Ignores indices already in bag/history/future or equal to currentIndex.
+   */
+  insertIntoShuffleBag(index: number, nextOffset: number): void {
+    if (index < 0 || index >= this.queueSize || index === this.currentIndex) {
+      return;
+    }
+    if (this.bag.indexOf(index) >= 0 || this.history.indexOf(index) >= 0 ||
+      this.future.indexOf(index) >= 0) {
+      return;
+    }
+    const clamped = Math.floor(Math.min(Math.max(nextOffset, 0), this.bag.length));
+    const insertPos = this.bag.length - clamped;
+    this.bag.splice(insertPos, 0, index);
   }
 
   // --------------------------------------------------------------------------
@@ -138,6 +218,7 @@ export class QueueEngine {
    */
   setShuffle(enabled: boolean): void {
     this.shuffle = enabled;
+    this.plannedShuffle = false;
     this.history = [];
     this.future = [];
     if (enabled) {
@@ -231,7 +312,9 @@ export class QueueEngine {
       if (this.currentIndex >= 0) {
         this.history.push(this.currentIndex);
       }
-      const pick = this.bag.length === 1 ? 0 : this.random.nextInt(this.bag.length);
+      const pick = this.plannedShuffle
+        ? this.bag.length - 1
+        : (this.bag.length === 1 ? 0 : this.random.nextInt(this.bag.length));
       this.currentIndex = this.bag.splice(pick, 1)[0];
       return this.currentIndex;
     }
@@ -248,8 +331,9 @@ export class QueueEngine {
 
   /**
    * Goes back and returns the target queue index, or -1 when there is no
-   * previous track. Shuffle mode never touches the bag here: the revisited
-   * track was already drawn from it.
+   * previous track. In shuffle mode a revisited track that is still sitting in
+   * the bag (e.g. after a cycle was refilled) is removed from it, keeping the
+   * invariant that the current track is never in the bag.
    */
   previous(): number {
     if (this.queueSize === 0) {
@@ -264,6 +348,9 @@ export class QueueEngine {
       }
       this.currentIndex = this.history[this.history.length - 1];
       this.history.splice(this.history.length - 1, 1);
+      if (this.plannedShuffle) {
+        QueueEngine.removeAll(this.bag, this.currentIndex);
+      }
       return this.currentIndex;
     }
     if (this.currentIndex > 0) {
@@ -304,6 +391,7 @@ export class QueueEngine {
   start(startIndex: number, shuffle: boolean, repeatMode: RepeatMode): void {
     this.shuffle = shuffle;
     this.repeatMode = repeatMode;
+    this.plannedShuffle = false;
     this.history = [];
     this.future = [];
     this.bag = [];
@@ -338,6 +426,7 @@ export class QueueEngine {
    */
   reset(): void {
     this.queueSize = 0;
+    this.plannedShuffle = false;
     this.bag = [];
     this.history = [];
     this.future = [];
@@ -383,11 +472,26 @@ export class QueueEngine {
       this.rebuildShuffleBag(this.currentIndex);
       return;
     }
+    if (this.plannedShuffle && existingIndex >= 0 && insertIndex >= 0 && newSongIndex < 0) {
+      // A drag is a permutation, not a removal. Preserve the moved song's
+      // place in the plan or replay stacks, including repeated visits.
+      const remap = (index: number): number =>
+        QueueEngine.currentIndexAfterMove(newQueueSize, index, existingIndex, insertIndex);
+      this.bag = this.bag.map(remap);
+      this.history = this.history.map(remap);
+      this.future = this.future.map(remap);
+      return;
+    }
     const remapped = QueueEngine.remapForInsertNext(this.bag, this.history, this.future,
       existingIndex, insertIndex, newSongIndex);
     this.bag = remapped.bag;
     this.history = remapped.history;
     this.future = remapped.future;
+    if (this.plannedShuffle) {
+      // Planned cycles never keep the current track in the remaining bag
+      // (e.g. removing the current track shifts its replacement's index).
+      QueueEngine.removeAll(this.bag, this.currentIndex);
+    }
   }
 
   /**
@@ -547,6 +651,7 @@ export class QueueEngine {
       bag: this.bag,
       history: this.history,
       future: this.future,
+      plannedShuffle: this.plannedShuffle,
       randomState: this.random.getState()
     });
   }
@@ -569,6 +674,7 @@ export class QueueEngine {
     engine.bag = QueueEngine.readNumberList(raw['bag']);
     engine.history = QueueEngine.readNumberList(raw['history']);
     engine.future = QueueEngine.readNumberList(raw['future']);
+    engine.plannedShuffle = Boolean(raw['plannedShuffle'] ?? false);
     engine.random.setState(Number(raw['randomState'] ?? 1));
     return engine;
   }

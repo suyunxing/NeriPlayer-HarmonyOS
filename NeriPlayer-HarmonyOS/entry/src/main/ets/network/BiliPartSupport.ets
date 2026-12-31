@@ -226,6 +226,31 @@ export class BiliPlayIntentGuard {
   }
 }
 
+/** Shared by favorites, series/seasons and uploads. A single filtered page can
+ * be empty, but repeated no-progress responses must not stall playback.
+ * false means the caller should disclose a partial queue, unless cancelled. */
+export async function prefetchBiliPlayback(
+  guard: BiliPlayIntentGuard,
+  intent: number,
+  hasMore: () => boolean,
+  songCount: () => number,
+  requestPage: () => Promise<boolean>
+): Promise<boolean> {
+  const maxPages = 50;
+  let stalled = 0;
+  for (let i = 0; i < maxPages && guard.isCurrent(intent) && hasMore(); i++) {
+    const before = songCount();
+    if (!(await requestPage()) || !guard.isCurrent(intent)) {
+      return false;
+    }
+    stalled = songCount() > before ? 0 : stalled + 1;
+    if (stalled >= 2) {
+      break;
+    }
+  }
+  return guard.isCurrent(intent) && !hasMore();
+}
+
 /** 解析 encodeBiliPartRows 的结果；损坏/空串返回空数组。 */
 export function decodeBiliPartRows(json: string): BiliPartRow[] {
   const rows: BiliPartRow[] = [];
