@@ -41,3 +41,21 @@ export function chapterAlbums(report: AnnualReport, covers: Map<string, string>,
   }
   return urls.map((url: string, i: number): string => url.includes('?') ? url : coverThumbnailUrl(url, i ? 384 : 640));
 }
+
+/** Use the same foreground sleeve as the chapter, not a playback fallback or an unrelated song. */
+export function colourSubject(report: AnnualReport, covers: Map<string, string>, kind: string,
+  season: number, month: number): string {
+  if (kind === 'streak') {
+    return '';
+  }
+  if (kind === 'total' || kind === 'ticket') {
+    for (const row of report.topTracks.slice(0, kind === 'total' ? 3 : 10)) {
+      const url = covers.get(row.id);
+      if (url) {
+        return url;
+      }
+    }
+    return '';
+  }
+  return chapterAlbums(report, covers, kind, season, month)[0] ?? '';
+}

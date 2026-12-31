@@ -13,6 +13,8 @@ import { stableKeyOf } from '../../../main/ets/model/SongIdentity';
 import { SongItem } from '../../../main/ets/model/SongItem';
 import { PlayerManager } from '../../../main/ets/player/PlayerManager';
 import { AnnualSoundtrackSession } from '../../../main/ets/player/annual/AnnualSoundtrackSession';
+import { sampleSleeve } from './AnnualFixture';
+import { annualCoverSeed } from '../../../main/ets/view/annual/AnnualCoverSeed';
 import { renderAnnualPoster } from '../../../main/ets/view/annual/AnnualPoster';
 
 const WAV_SECONDS = 2;
@@ -220,6 +222,58 @@ export default function annualReportTest(): void {
         }
       } finally {
         await source.release();
+      }
+    });
+  });
+
+  describe('ActsAnnualMotionTest', () => {
+    it('samplesDistinctCoversWithoutPublishingThePlayerSeed', 0, async () => {
+      const previous = AppStorage.get<string>('player.coverSeedHex');
+      const red = await annualCoverSeed(await sampleSleeve(0));
+      const blue = await annualCoverSeed(await sampleSleeve(4));
+      expect(red !== null && blue !== null && red !== blue).assertTrue();
+      expect(await annualCoverSeed('data:image/png;base64,AA==') === null).assertTrue();
+      expect(previous === AppStorage.get<string>('player.coverSeedHex')).assertTrue();
+    });
+
+    it('restoresAfterCancelledDragThenSwipesForwardAndBack', 0, async () => {
+      const driver = Driver.create();
+      const click = async (id: string): Promise<void> => {
+        const node = await driver.waitForComponent(ON.id(id), 5000);
+        await node.click();
+        await sleep(700);
+      };
+      AppStorage.setOrCreate('test.annual.artwork', true);
+      AppStorage.setOrCreate('test.annual', true);
+      try {
+        await click('annual.fixture');
+        await click('annual.sound');
+        await click('annual.open');
+        await driver.assertComponentExist(ON.text('2 / 10'));
+        const area = await (await driver.findComponent(ON.id('annual.swiper'))).getBounds();
+        const x = Math.round((area.left + area.right) / 2);
+        const start = Math.round(area.top + (area.bottom - area.top) * 0.78);
+        const end = Math.round(area.top + (area.bottom - area.top) * 0.19);
+        await driver.swipe(x, start, x, start - Math.round((start - end) * 0.12), 280);
+        await sleep(650);
+        await driver.assertComponentExist(ON.text('2 / 10'));
+        await driver.swipe(x, start, x, end, 1300);
+        await sleep(650);
+        await driver.assertComponentExist(ON.text('3 / 10'));
+        await driver.swipe(x, end, x, start, 1700);
+        await sleep(650);
+        await driver.assertComponentExist(ON.text('2 / 10'));
+        // Consecutive gestures must not leave a stale target or a fractional page on screen.
+        await driver.swipe(x, start, x, end, 4600);
+        await driver.swipe(x, start, x, end, 4600);
+        await sleep(850);
+        await driver.assertComponentExist(ON.text('4 / 10'));
+        await driver.assertComponentExist(ON.id('annual.season.0'));
+        await click('annual.exit');
+        await driver.assertComponentExist(ON.id('annual.fixture'));
+      } finally {
+        AppStorage.setOrCreate('test.annual', false);
+        AppStorage.setOrCreate('test.annual.artwork', false);
       }
     });
   });

@@ -4,13 +4,16 @@ import { AnnualReport } from '../../data/annual/AnnualReport';
 import { PlaybackStatsRepository } from '../../data/PlaybackStatsRepository';
 import { PlayerManager } from '../../player/PlayerManager';
 import { AnnualSoundtrackSession } from '../../player/annual/AnnualSoundtrackSession';
-import { AnnualPalette, paletteFor } from '../annual/AnnualPalette';
-import { chapterAlbums } from '../annual/AnnualArtwork';
+import { accessibility } from '@kit.AccessibilityKit';
+import { annualCursor, pageOffset } from '../annual/AnnualMotion';
+import { AnnualPalette, paletteFor, coverPalette, transitionPalette } from '../annual/AnnualPalette';
+import { chapterAlbums, colourSubject } from '../annual/AnnualArtwork';
 import { AnnualChapter } from '../annual/AnnualChapter';
 import { AnnualPoster } from '../annual/AnnualPoster';
 import { AnnualEdition } from '../annual/AnnualEdition';
 import { annualAccent, annualChapters, chapterSongs, chapterTrack, featuredSeason, replaySongs } from '../annual/AnnualStory';
-import { CoverArtColorCache } from '../theme/CoverArtColorCache';
+import { annualCoverSeed } from '../annual/AnnualCoverSeed';
+import { CoverColorCacheCore } from '../theme/CoverColorCacheCore';
 import { Router } from '../Router';
 
 @Component
@@ -18,12 +21,24 @@ export struct AnnualReportPage {
   @StorageProp('ui.topInsetVp') topInset: number = 0;
   @StorageProp('ui.bottomLiftVp') bottomInset: number = 0;
   @StorageProp('annual.generation') @Watch('invalidate') generation: number = 0;
-  @StorageProp('app_foreground') foreground: boolean = true;
+  @StorageProp('app_foreground') @Watch('visibilityChanged') foreground: boolean = true;
   @State private report: AnnualReport = new AnnualReport();
   @State private years: number[] = [];
   @State private chapters: string[] = [];
   @State private mapped: string[] = [];
   @State private page: number = 0;
+  @State private cursor: number = 0;
+  @State private motion: boolean = false;
+  @State private tones: AnnualPalette[] = [];
+  private colours: CoverColorCacheCore = new CoverColorCacheCore(annualCoverSeed, 32);
+  private subjects: string[] = [];
+  private listening: boolean = false;
+  private readonly reduceChanged = (reduced: boolean): void => {
+    if (!this.disposed) {
+      this.motion = !reduced;
+      this.settle(this.page);
+    }
+  };
   @State private palette: AnnualPalette = paletteFor('cover', 0);
   @State private season: number = 0;
   @State private month: number = 0;
@@ -45,6 +60,13 @@ export struct AnnualReportPage {
 
   aboutToAppear(): void {
     this.disposed = false;
+    try {
+      this.motion = !accessibility.isAnimationReduceEnabledSync();
+      accessibility.onAnimationReduceStateChange(this.reduceChanged);
+      this.listening = true;
+    } catch {
+      this.motion = false;
+    }
     this.load(0);
   }
 
@@ -62,6 +84,14 @@ export struct AnnualReportPage {
     }
     this.disposed = true;
     this.revision++;
+    if (this.listening) {
+      this.listening = false;
+      try {
+        accessibility.offAnimationReduceStateChange(this.reduceChanged);
+      } catch {
+        // The ability can already be detached during teardown.
+      }
+    }
     this.release(!this.replaying);
     Router.notifyReturned();
   }
@@ -83,6 +113,10 @@ export struct AnnualReportPage {
     this.opened = false;
     this.status = '';
     this.page = 0;
+    this.cursor = 0;
+    this.subjects = [];
+    this.tones = [];
+    this.colours = new CoverColorCacheCore(annualCoverSeed, 32);
     this.chapters = [];
     this.palette = paletteFor('cover', 0);
     this.covers = [];
@@ -114,15 +148,7 @@ export struct AnnualReportPage {
         this.covers = edition.report.topTracks.map(row => edition.covers.get(row.id) ?? '');
         this.chapters = annualChapters(edition.report);
       }
-      const cover = this.coverFor('cover');
-      this.accent = annualAccent(this.report.year, CoverArtColorCache.peek(cover) ?? null);
-      if (cover) {
-        CoverArtColorCache.getOrLoad(cover).then((hex: string | null) => {
-          if (rev === this.revision) {
-            this.accent = annualAccent(edition.report.year, hex);
-          }
-        }).catch(() => {});
-      }
+      this.prepareColours();
     } catch (_error) {
       if (rev === this.revision) {
         this.failed = true;
@@ -131,6 +157,101 @@ export struct AnnualReportPage {
       if (rev === this.revision) {
         this.loading = false;
       }
+    }
+  }
+
+  private prepareColours(): void {
+    const season = this.season;
+    const kinds = this.chapters;
+    this.tones = kinds.map((kind: string): AnnualPalette => paletteFor(kind, season));
+    this.palette = this.tones[0] ?? paletteFor('cover', 0);
+    this.refreshColours();
+  }
+
+  private refreshColours(): void {
+    if (!this.foreground || this.disposed || this.chapters.length === 0) {
+      return;
+    }
+    // Only the visible chapter and its direct neighbours. Images are never requested on a scroll frame.
+    for (const i of [this.page, this.page + 1, this.page - 1]) {
+      if (i >= 0 && i < this.chapters.length) {
+        this.loadColour(i);
+      }
+    }
+  }
+
+  private loadColour(index: number): void {
+    const kind = this.chapters[index];
+    const season = this.season;
+    const month = this.month;
+    const key = `${kind}:${kind === 'seasons' ? season : kind === 'months' ? month : 0}`;
+    if (this.subjects[index] === key) {
+      return;
+    }
+    this.subjects[index] = key;
+    const url = colourSubject(this.edition.report, this.edition.covers, kind, season, month);
+    const rev = this.revision;
+    const apply = (seed: string | null): void => {
+      if (rev !== this.revision || this.disposed || this.subjects[index] !== key) {
+        return;
+      }
+      const next = coverPalette(kind, season, seed);
+      const update = (): void => {
+        this.tones[index] = next;
+        if (kind === 'track') {
+          this.accent = annualAccent(this.report.year, seed);
+        }
+        if (this.cursor === index) {
+          this.palette = next;
+        }
+      };
+      if (this.cursor === index && this.motion && this.foreground && !this.loading) {
+        this.getUIContext().animateTo({ duration: 260, curve: Curve.EaseOut }, update);
+      } else {
+        update();
+      }
+    };
+    if (!url) {
+      apply(null);
+      return;
+    }
+    const cached = this.colours.peek(url);
+    if (cached !== undefined) {
+      apply(cached);
+      return;
+    }
+    if (kind === 'seasons' || kind === 'months') {
+      apply(null);
+    }
+    this.colours.getOrLoad(url).then(apply);
+  }
+
+  private follow(index: number, position: number): void {
+    if (!this.motion || !this.foreground || !this.opened || this.loading || this.disposed) {
+      return;
+    }
+    const value = annualCursor(index, position, this.chapters.length, this.cursor);
+    if (value === this.cursor) {
+      return;
+    }
+    this.cursor = value;
+    const from = Math.floor(value);
+    // Both visible pages share one backdrop and ink throughout the gesture, including a cancelled drag.
+    this.palette = transitionPalette(this.tones[from], this.tones[Math.ceil(value)], value - from);
+  }
+
+  private settle(index: number): void {
+    if (this.disposed || this.loading || index < 0 || index >= this.chapters.length) {
+      return;
+    }
+    this.cursor = index;
+    this.palette = this.tones[index];
+  }
+
+  private visibilityChanged(): void {
+    this.settle(this.page);
+    if (this.foreground) {
+      this.refreshColours();
     }
   }
 
@@ -145,10 +266,10 @@ export struct AnnualReportPage {
     }
     if (kind === 'seasons') {
       this.season = index;
-      this.palette = paletteFor(kind, index);
     } else if (kind === 'months') {
       this.month = index;
     }
+    this.loadColour(this.page);
     this.cue();
   }
 
@@ -233,8 +354,10 @@ export struct AnnualReportPage {
     if (this.chapters.length > 0) {
       Row({ space: 4 }) {
         ForEach(this.chapters, (name: string, i: number) => {
-          Column().height(3).borderRadius(2).layoutWeight(1)
-            .backgroundColor(i <= this.page ? this.palette.mark : this.palette.tint)
+          Stack({ alignContent: Alignment.Start }) {
+            Column().width(`${Math.min(1, Math.max(0, this.cursor + 1 - i)) * 100}%`).height(3)
+              .backgroundColor(this.palette.mark)
+          }.height(3).borderRadius(2).layoutWeight(1).clip(true).backgroundColor(this.palette.tint)
         }, (name: string): string => name)
       }.width('100%').accessibilityLevel('no-hide-descendants')
     }
@@ -320,14 +443,23 @@ export struct AnnualReportPage {
               AnnualChapter({ report: this.report, kind: kind, accent: this.accent,
                 cover: this.coverFor(kind), covers: this.covers, season: this.season, month: this.month,
                 albums: chapterAlbums(this.report, this.edition.covers, kind, this.season, this.month),
-                palette: paletteFor(kind, this.season), select: (n: number) => this.selectPeriod(kind, n),
-                active: this.page === i && this.foreground, playableIds: this.mapped })
+                palette: this.palette, select: (n: number) => this.selectPeriod(kind, n),
+                slidePosition: pageOffset(i, this.cursor, this.motion && this.foreground), playableIds: this.mapped })
             }, (kind: string): string => `${this.revision}-${kind}`)
           }.vertical(true).loop(false).autoPlay(false).indicator(false).disableSwipe(!this.opened)
-            .layoutWeight(1).width('100%').onChange((index: number) => {
-              if (index >= 0 && index < this.chapters.length && this.opened) {
+            .id('annual.swiper').layoutWeight(1).width('100%')
+            .duration(this.motion ? 460 : 0).curve(Curve.EaseOut)
+            .onContentDidScroll((_selected: number, index: number, position: number, _length: number) => {
+              this.follow(index, position);
+            })
+            .onAnimationEnd((index: number) => this.settle(index))
+            .onChange((index: number) => {
+              if (index >= 0 && index < this.chapters.length && this.opened && this.page !== index) {
                 this.page = index;
-                this.palette = paletteFor(this.chapters[index], this.season);
+                if (!this.motion) {
+                  this.settle(index);
+                }
+                this.refreshColours();
                 this.cue();
               }
             })
@@ -336,6 +468,7 @@ export struct AnnualReportPage {
           }.padding({ left: 18, right: 18 }).width('100%')
         }
       }
+      .id('annual.report').backgroundColor(this.palette.paper)
       .constraintSize({ maxWidth: 680 }).width('100%').height('100%')
       .padding({ top: this.topInset + 6, bottom: this.bottomInset + 10 })
     }

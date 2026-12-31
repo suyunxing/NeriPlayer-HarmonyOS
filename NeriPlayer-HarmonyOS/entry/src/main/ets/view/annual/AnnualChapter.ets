@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0
 
-import { accessibility } from '@kit.AccessibilityKit';
+import { pageOpacity, pageScale, sleeveShift } from './AnnualMotion';
 import { AnnualArtist, annualDuration, AnnualMonth, AnnualReport, AnnualTotals, AnnualTrack } from '../../data/annual/AnnualReport';
 import { AnnualSeason, annualKeyword, annualReason, annualSeasons } from './AnnualInsights';
 import { AlbumPrint, arrangeAlbums, SleeveSlot } from './AnnualCoverWall';
@@ -33,14 +33,13 @@ export struct AnnualChapter {
   @Prop cover: string = '';
   @Prop covers: string[] = [];
   @Prop albums: string[] = [];
-  @Prop active: boolean = false;
+  @Prop slidePosition: number = 0;
   @Prop playableIds: string[] = [];
   @Prop season: number = 0;
   @Prop month: number = 0;
   @Prop palette: AnnualPalette = new AnnualPalette(PAPER, INK, INK, INK, PAPER);
   select: (index: number) => void = () => {};
   @State private artReady: boolean = false;
-  @State private animate: boolean = false;
   private seasons: AnnualSeason[] = [];
   private longest: number = 1;
   private peakMonth: number = 0;
@@ -52,11 +51,6 @@ export struct AnnualChapter {
         this.peakMonth = row.month;
         this.longest = row.listenMs;
       }
-    }
-    try {
-      this.animate = !accessibility.isAnimationReduceEnabledSync();
-    } catch {
-      this.animate = false;
     }
   }
 
@@ -89,11 +83,11 @@ export struct AnnualChapter {
           Column() {
             AlbumPrint({ url: this.albums[slot.index], hero: slot.index === 0 })
           }.width(`${slot.size}%`).aspectRatio(1)
-            .rotate({ angle: this.active || !this.animate ? slot.turn : 0 })
+            .rotate({ angle: slot.turn + this.slidePosition * (slot.index % 2 === 0 ? 9 : -7) })
             .position({ x: `${50 + slot.x}%`, y: `${50 + slot.y}%` })
             .markAnchor({ x: '50%', y: '50%' })
-            .scale({ x: this.active || !this.animate ? 1 : 0.78, y: this.active || !this.animate ? 1 : 0.78 })
-            .animation({ duration: this.active && this.animate ? 680 : 0, curve: Curve.EaseOut })
+            .translate({ y: sleeveShift(this.slidePosition, slot.index), x: slot.x * Math.abs(this.slidePosition) * 0.27 })
+            .scale({ x: 1 - Math.abs(this.slidePosition) * 0.15, y: 1 - Math.abs(this.slidePosition) * 0.15 })
         }
       }, (slot: SleeveSlot): string => `${this.kind}-${this.kind === 'months' ? this.month : this.season}-${slot.index}`)
     }.width('100%').height('100%').clip(true).hitTestBehavior(HitTestMode.None)
@@ -109,8 +103,8 @@ export struct AnnualChapter {
         .id(this.artReady ? `annual.art.${this.kind}` : '')
         .onError(() => { this.artReady = false; })
         .onComplete((e) => { this.artReady = (e?.width ?? 0) > 0 && (e?.height ?? 0) > 0; })
-        .scale({ x: this.active || !this.animate ? 1 : 1.1, y: this.active || !this.animate ? 1 : 1.1 })
-        .animation({ duration: this.animate && this.active ? 1200 : 0, curve: Curve.EaseOut })
+        .scale({ x: 1 + Math.abs(this.slidePosition) * 0.19, y: 1 + Math.abs(this.slidePosition) * 0.19 })
+        .translate({ y: `${-8 * this.slidePosition}%` })
       if (this.albums.length > 0) {
         this.coverWall()
       }
@@ -153,9 +147,9 @@ export struct AnnualChapter {
         Circle().width(7).height(7).fill('#DC583C')
       }.width(106)
     }.padding(7).backgroundColor(PAPER).shadow({ radius: 9, color: '#30172848', offsetY: 4 })
-      .rotate({ angle: this.active && this.animate ? turn : 0 })
-      .translate({ x: (index - 1) * (this.report.topTracks.length === 1 ? 0 : 80), y: dy })
-      .animation({ duration: this.animate && this.active ? 750 : 0, curve: Curve.EaseOut })
+      .rotate({ angle: turn * (1 + Math.abs(this.slidePosition) * 0.7) + this.slidePosition * 5 })
+      .translate({ x: (index - 1) * (this.report.topTracks.length === 1 ? 0 : 80),
+        y: dy + sleeveShift(this.slidePosition, index === 1 ? 0 : 2) })
   }
 
   @Builder
@@ -212,9 +206,9 @@ export struct AnnualChapter {
       Row({ space: 6 }) {
         ForEach(this.seasons, (item: AnnualSeason, i: number) => {
           Column({ space: 3 }) {
-            Text(item.name).fontSize(14).fontColor(this.season === i ? PAPER : this.palette.ink)
+            Text(item.name).fontSize(14).fontColor(this.season === i ? this.palette.paper : this.palette.ink)
             Text(`${item.percent}%`).fontSize(17).fontWeight(FontWeight.Bold)
-              .fontColor(this.season === i ? PAPER : this.palette.ink).maxFontScale(1.32)
+              .fontColor(this.season === i ? this.palette.paper : this.palette.ink).maxFontScale(1.32)
           }.id(`annual.season.${i}`).padding(8).layoutWeight(1).borderRadius(12)
             .backgroundColor(this.season === i ? this.palette.ink : this.palette.tint)
             .enabled(item.month > 0).opacity(item.month > 0 ? 1 : 0.55).onClick(() => this.select(i))
@@ -244,9 +238,10 @@ export struct AnnualChapter {
             Blank()
             Column().width('65%').borderRadius(8)
               .height(row.listenMs ? 12 + 117 * row.listenMs / this.longest : 4)
-              .backgroundColor(i === this.month ? '#C4402C' : (row.listenMs ? '#167D91' : '#95B9C5'))
+              .backgroundColor(i === this.month ? this.palette.mark : (row.listenMs ? this.palette.soft : this.palette.tint))
+              .scale({ y: 1 - Math.abs(this.slidePosition) * (0.36 + i * 0.04), centerY: '100%' })
             Text(`${row.month}`).fontSize(12).fontWeight(FontWeight.Bold).maxFontScale(1.25)
-              .fontColor(i === this.month ? '#AD3422' : this.palette.ink)
+              .fontColor(i === this.month ? this.palette.mark : this.palette.ink)
           }.id(`annual.month.${row.month}`).height(164).layoutWeight(1)
             .enabled(row.listenMs > 0).onClick(() => this.select(i))
         }, (row: AnnualMonth): string => `${row.month}`)
@@ -287,11 +282,12 @@ export struct AnnualChapter {
           }, (v: number): string => `${v}`)
           Circle().width('45%').aspectRatio(1).fill(this.accent)
           Circle().width(12).height(12).fill(INK)
-        }.width(178).height(178).translate({ x: this.active || !this.animate ? 51 : 0 })
-          .animation({ duration: this.animate && this.active ? 780 : 0, curve: Curve.EaseOut })
+        }.width(178).height(178).translate({ x: 51 - 78 * Math.abs(this.slidePosition), y: -12 * this.slidePosition })
+          .rotate({ angle: this.slidePosition * 95 })
         Column() {
           this.sleeve(this.cover, $rawfile('annual/flight.webp'), 166)
-        }.padding(7).backgroundColor(PAPER).rotate({ angle: -7 }).translate({ x: -38 })
+        }.padding(7).backgroundColor(PAPER).rotate({ angle: -7 + this.slidePosition * 12 })
+          .translate({ x: -38, y: 22 * this.slidePosition })
           .shadow({ radius: 15, color: '#55000000', offsetY: 8 })
       }.width('100%').height(228)
       this.title(this.report.topTracks[0].title || '未命名歌曲', 33)
@@ -319,7 +315,7 @@ export struct AnnualChapter {
         }.layoutWeight(1)
       }.width('100%').margin({ top: 10, bottom: 12 })
       ForEach(this.report.topArtists, (item: AnnualArtist, i: number) => {
-        Divider().color('#47716E')
+        Divider().color(this.palette.tint)
         Row({ space: 12 }) {
           Text(`0${i + 1}`).fontSize(14).fontColor(this.palette.mark)
           Text(item.name).fontSize(16).fontColor(this.palette.ink).layoutWeight(1).wordBreak(WordBreak.BREAK_WORD)
@@ -347,7 +343,7 @@ export struct AnnualChapter {
       this.title('这一年的歌单', 30)
       this.note(`${this.report.metrics.trackCount} 首歌 · ${this.report.metrics.activeDays} 个听歌日`)
       ForEach(this.report.topTracks, (row: AnnualTrack, i: number) => {
-        Divider().color('#D6C7AB')
+        Divider().color(this.palette.tint)
         Row({ space: 12 }) {
           Text(`${i + 1}`.padStart(2, '0')).fontColor(this.palette.mark).fontSize(17).fontWeight(FontWeight.Bold)
           this.sleeve(this.covers[i] ?? '', seasonArt(i % 4), 41)
@@ -387,7 +383,9 @@ export struct AnnualChapter {
           this.ticketStory()
         }
       }.width('100%').padding({ top: 12, bottom: 12 })
-    }.width('100%').height('100%').backgroundColor(this.palette.paper)
+        .scale({ x: pageScale(this.slidePosition), y: pageScale(this.slidePosition) })
+        .opacity(pageOpacity(this.slidePosition))
+    }.width('100%').height('100%').backgroundColor(Color.Transparent)
     .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
     .edgeEffect(EdgeEffect.None).scrollBar(BarState.Auto)
   }
