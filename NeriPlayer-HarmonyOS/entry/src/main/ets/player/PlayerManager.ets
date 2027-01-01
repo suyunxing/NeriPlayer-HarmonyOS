@@ -48,7 +48,11 @@ import { CoverArtColorCache } from '../view/theme/CoverArtColorCache';
 import { LyricLineTracker } from '../lyrics/LyricLineTracker';
 import { LyricLine } from '../model/LyricLine';
 import { LocalPlaylistRepository } from '../data/LocalPlaylistRepository';
-import { LocalDirectoryScanner } from '../data/LocalDirectoryScanner';
+import { window } from '@kit.ArkUI';
+import { openLocalAudioSource, closeAudioFile } from './LocalAudioSource';
+import { CastHost, CastPlaybackCoordinator, CastTrack } from './cast/CastPlaybackCoordinator';
+import { CastPort, CastRouteEvents } from './cast/CastTypes';
+import { CastSource, CastResource } from './cast/CastSource';
 import { SettingsRepository } from '../data/SettingsRepository';
 import { QueueEngine, TrackEndAction } from './queue/QueueEngine';
 import {
@@ -177,11 +181,11 @@ class PlayerControlListener implements SessionControlListener {
   }
 
   onNext(): void {
-    PlayerManager.next(false);
+    PlayerManager.systemSkip(1);
   }
 
   onPrevious(): void {
-    PlayerManager.previous();
+    PlayerManager.systemSkip(-1);
   }
 
   onSeek(timeMs: number): void {
@@ -312,11 +316,385 @@ export class PlayerManager {
   // a stale fade completion can never pause freshly started playback.
   private static pauseGeneration: number = 0;
 
+  private static cast: CastPlaybackCoordinator | null = null;
+  private static castSource: CastSource | null = null;
+  private static castUrl: string = '';
+  private static castRate: number = 1;
+  private static castReturnToken: number = -1;
+  private static automaticReturnLoad: number = -1;
+  private static sessionGeneration: number = 0;
+  private static shutdownBarrier: Promise<void> | null = null;
+  private static castConfirmedMs: number = 0;
+  private static statsKey: string = '';
+  private static lastSkip: number = 0;
+  private static lastDelta: number = 0;
+  private static localSilence: Promise<void> = Promise.resolve();
+
+  static isCasting(): boolean {
+    return PlayerManager.cast?.active() ?? false;
+  }
+
+  static returnFromCast(): Promise<boolean> {
+    if (!PlayerManager.isCasting() && AppStorage.get<string>(PlaybackConstants.CAST_PHASE) === 'connecting') {
+      return AVSessionManager.stopCast().then((): boolean => !PlayerManager.isCasting() &&
+        AppStorage.get<string>(PlaybackConstants.CAST_PHASE) !== 'connecting');
+    }
+    return PlayerManager.cast?.leave(true) ?? Promise.resolve(true);
+  }
+
+  static cancelCast(): Promise<boolean> {
+    if (!PlayerManager.isCasting()) {
+      return PlayerManager.returnFromCast();
+    }
+    return PlayerManager.cast?.leave(false) ?? Promise.resolve(true);
+  }
+
+  static systemSkip(delta: number): void {
+    const now = Date.now();
+    if (PlayerManager.isCasting()) {
+      if (PlayerManager.lastDelta === delta && now - PlayerManager.lastSkip < 350) {
+        return;
+      }
+      PlayerManager.lastSkip = now;
+      PlayerManager.lastDelta = delta;
+    }
+    if (delta > 0) {
+      void PlayerManager.next(false);
+    } else {
+      void PlayerManager.previous();
+    }
+  }
+
+  private static castProblem(kind: string): void {
+    const context = PlayerManager.context;
+    if (context === null) {
+      return;
+    }
+    let message: Resource = $r('app.string.cast_error');
+    if (kind === 'seek') {
+      message = $r('app.string.cast_seek_unsupported');
+    } else if (kind === 'speed') {
+      message = $r('app.string.cast_speed_unsupported');
+    } else if (kind === 'disconnect') {
+      message = $r('app.string.cast_disconnected');
+    } else if (kind === 'source' && PlayerManager.getCurrentSong()?.platform === MusicPlatform.LOCAL) {
+      message = $r('app.string.cast_local_unavailable');
+    }
+    window.getLastWindow(context).then((target: window.Window) => {
+      target.getUIContext().getPromptAction().showToast({ message: message });
+    }).catch(() => Logger.warn('Cast feedback unavailable'));
+  }
+
+  private static castPhase(name: string, device: string, progress: number): void {
+    AppStorage.setOrCreate(PlaybackConstants.CAST_DEVICE, device);
+    AppStorage.setOrCreate(PlaybackConstants.CAST_PROGRESS, progress);
+    AppStorage.setOrCreate(PlaybackConstants.CAST_PHASE, name);
+  }
+
+  private static initCast(context: common.UIAbilityContext, generation: number): void {
+    const active = (): boolean => generation === PlayerManager.sessionGeneration;
+    AppStorage.setOrCreate(PlaybackConstants.CAST_AVAILABLE, false);
+    PlayerManager.castPhase('local', '', -1);
+    const source = new CastSource(context.cacheDir);
+    PlayerManager.castSource = source;
+    source.sweep();
+    const host: CastHost = {
+      valid: (selection: number): boolean => active() && selection === PlayerManager.trackSelectionToken &&
+        !PlayerManager.isListenTogetherActive() && PlayerManager.context === context,
+      cancelSource: (): void => source.cancel(),
+      // Disposal still owns the old route while UI callbacks are retired.
+      stopRoute: (): Promise<void> => PlayerManager.cast === cast ? AVSessionManager.stopCast() : Promise.resolve(),
+      phase: (name: string, device: string, progress: number): void => {
+        if (active()) {
+          PlayerManager.castPhase(name, device, progress);
+        }
+      },
+      capabilities: (seek: boolean, speed: boolean): void => {
+        if (!active()) {
+          return;
+        }
+        AppStorage.setOrCreate(PlaybackConstants.CAST_CAN_SEEK, seek);
+        AppStorage.setOrCreate(PlaybackConstants.CAST_CAN_SPEED, speed);
+      },
+      playback: (playing: boolean): void => {
+        if (active()) {
+          PlayerManager.castPlayback(playing);
+        }
+      },
+      progress: PlayerManager.castProgress,
+      skip: PlayerManager.systemSkip,
+      end: (): void => {
+        PlayerManager.flushPlaybackStatsAsync();
+        void PlayerManager.handleCompletion();
+      },
+      local: (ms: number, resume: boolean, unexpected: boolean): void => {
+        if (active()) {
+          PlayerManager.resumeLocal(ms, resume, unexpected);
+        }
+      },
+      problem: (kind: string): void => {
+        if (active()) {
+          PlayerManager.castProblem(kind);
+        }
+      }
+    };
+    const cast = new CastPlaybackCoordinator(host);
+    PlayerManager.cast = cast;
+    const events: CastRouteEvents = {
+      available: (value: boolean): void => {
+        if (active()) {
+          AppStorage.setOrCreate(PlaybackConstants.CAST_AVAILABLE, value);
+        }
+      },
+      connecting: (connecting: boolean): void => {
+        if (active() && !cast.active()) {
+          PlayerManager.castPhase(connecting ? 'connecting' : 'local', '', -1);
+        }
+      },
+      connected: (device: string, port: CastPort): void => {
+        if (!active()) {
+          void port.release().catch(() => {});
+          return;
+        }
+        const song = PlayerManager.getCurrentSong();
+        if (song === null || PlayerManager.isListenTogetherActive()) {
+          void port.release().catch(() => {});
+          void AVSessionManager.stopCast().catch(() => {});
+          return;
+        }
+        const switching = cast.active();
+        if (!switching) {
+          PlayerManager.localSilence = PlayerManager.silenceLocal();
+        }
+        if (cast.attach(device, port, PlayerManager.localSilence)) {
+          const changed = PlayerManager.progressTrackToken !== PlayerManager.trackSelectionToken;
+          const offset = switching ? PlayerManager.castConfirmedMs : PlayerManager.positionMs;
+          if (changed) {
+            PlayerManager.beginTrackTransition(song, 0);
+          }
+          void PlayerManager.castSong(song, changed ? 0 : offset);
+        }
+      },
+      retire: (): void => cast.retire(),
+      disconnected: (): void => {
+        cast.disconnected();
+        if (active() && !cast.active()) {
+          PlayerManager.castPhase('local', '', -1);
+        }
+      },
+      failed: (): void => {
+        if (!active()) {
+          return;
+        }
+        if (!cast.active()) {
+          PlayerManager.castConfirmedMs = PlayerManager.positionMs;
+          PlayerManager.localSilence = PlayerManager.silenceLocal();
+          PlayerManager.localSilence.catch(() => Logger.warn('Local release failed'));
+        }
+        cast.fail();
+      }
+    };
+    AVSessionManager.configureCast(events);
+  }
+
+  private static updateCastEligibility(): void {
+    const song = PlayerManager.getCurrentSong();
+    const eligible = song !== null && !PlayerManager.isListenTogetherActive() &&
+      (song.platform !== MusicPlatform.LOCAL || song.localFilePath.length > 0 || song.mediaUri.length > 0);
+    AVSessionManager.allowCast(eligible);
+  }
+
+  private static async silenceLocal(): Promise<void> {
+    PlayerManager.loadGeneration++;
+    PlayerManager.pauseGeneration++;
+    PlayerManager.resumeOnFocusRegain = false;
+    PlayerManager.volumeFader.cancel();
+    AvPlaylistBridge.abandon();
+    PlayerManager.rejectStateWaiters('Playback route changed');
+    PlayerManager.updateStallWatchdog(PlaybackStatus.PAUSED);
+    const player = PlayerManager.player;
+    const file = PlayerManager.localFile;
+    PlayerManager.player = null;
+    PlayerManager.localFile = null;
+    PlayerManager.pendingLocalDescriptor = null;
+    try {
+      if (player !== null) {
+        await player.release();
+      }
+    } finally {
+      if (file !== null) {
+        closeAudioFile(file);
+      }
+    }
+  }
+
+  private static async castSong(song: SongItem, position: number): Promise<void> {
+    const source = PlayerManager.castSource;
+    const cast = PlayerManager.cast;
+    if (!cast || !source || !cast.canSelect() || PlayerManager.isListenTogetherActive()) {
+      return;
+    }
+    const url = PlayerManager.castUrl;
+    PlayerManager.castConfirmedMs = position;
+    PlayerManager.castRate = 1;
+    AppStorage.setOrCreate(PlaybackConstants.KEY_SPEED, 1);
+    PlayerManager.publishStatus(PlayerManager.playWhenReady ? PlaybackStatus.LOADING : PlaybackStatus.PAUSED);
+    const track: CastTrack = {
+      selection: PlayerManager.trackSelectionToken, title: song.displayName, artist: song.displayArtist,
+      album: song.album, duration: PlayerManager.durationMs, position: position, lyric: AVSessionManager.castLyric(song),
+      open: (progress: (percent: number) => void): Promise<CastResource> => source.resolve(song, url, progress)
+    };
+    await cast.select(track, PlayerManager.playWhenReady);
+  }
+
+  private static castPlayback(playing: boolean): void {
+    PlayerManager.playWhenReady = playing;
+    if (playing) {
+      PlayerManager.startedTrackToken = PlayerManager.trackSelectionToken;
+      PlayerManager.autoSkipFailures = 0;
+      if (PlayerManager.context !== null) {
+        BackgroundTaskRunner.start(PlayerManager.context);
+      }
+    } else {
+      PlayerManager.flushPlaybackStatsAsync(false);
+      PlayerManager.stopContinuousTask();
+      PlayerManager.schedulePersist(0);
+    }
+    PlayerManager.publishStatus(playing ? PlaybackStatus.PLAYING : PlaybackStatus.PAUSED);
+  }
+
+  private static castProgress(ms: number, duration: number, rate: number, listened: number, confirmed: boolean): void {
+    PlayerManager.listenedMs += listened;
+    PlayerManager.positionMs = ms;
+    PlayerManager.lastTimeMs = ms;
+    if (duration > 0 && PlayerManager.durationMs !== duration) {
+      PlayerManager.durationMs = duration;
+      PlayerManager.publishDuration();
+    }
+    const rateChanged = PlayerManager.castRate !== rate;
+    if (rateChanged) {
+      PlayerManager.castRate = rate;
+      AppStorage.setOrCreate(PlaybackConstants.KEY_SPEED, rate);
+    }
+    PlayerManager.publishPosition();
+    if (confirmed) {
+      PlayerManager.castConfirmedMs = ms;
+      if (Date.now() - PlayerManager.lastProgressPersistMs > 15000) {
+        PlayerManager.lastProgressPersistMs = Date.now();
+        PlayerManager.schedulePersist(250);
+      }
+    }
+    if (confirmed || rateChanged) {
+      PlayerManager.publishSessionPlaybackState();
+    }
+  }
+
+  private static resumeLocal(position: number, resume: boolean, unexpected: boolean): void {
+    const song = PlayerManager.getCurrentSong();
+    PlayerManager.stopContinuousTask();
+    AppStorage.setOrCreate(PlaybackConstants.KEY_SPEED, PlayerManager.speed);
+    if (song === null) {
+      return;
+    }
+    if (PlayerManager.isListenTogetherActive()) {
+      PlayerManager.playWhenReady = false;
+      PlayerManager.publishStatus(PlaybackStatus.PAUSED);
+      return;
+    }
+    if (PlayerManager.progressTrackToken !== PlayerManager.trackSelectionToken) {
+      // A selection deferred during disconnect owns neither the previous
+      // position nor its stats key. Publish it even if the user then paused.
+      const play = PlayerManager.playWhenReady && !unexpected;
+      PlayerManager.castReturnToken = -1;
+      PlayerManager.playWhenReady = play;
+      if (play) {
+        void PlayerManager.loadSong(0);
+      } else {
+        PlayerManager.beginTrackTransition(song, 0);
+        PlayerManager.castReturnToken = PlayerManager.trackSelectionToken;
+        PlayerManager.publishStatus(PlaybackStatus.PAUSED);
+      }
+      PlayerManager.persistNow();
+      return;
+    }
+    PlayerManager.playWhenReady = resume;
+    PlayerManager.restoredPositionMs = unexpected ? position : PlayerManager.castConfirmedMs;
+    PlayerManager.positionMs = PlayerManager.restoredPositionMs;
+    PlayerManager.lastTimeMs = PlayerManager.positionMs;
+    PlayerManager.castReturnToken = PlayerManager.trackSelectionToken;
+    PlayerManager.publishPosition();
+    PlayerManager.publishStatus(PlaybackStatus.PAUSED);
+    PlayerManager.persistNow();
+    if (unexpected) {
+      PlayerManager.castProblem('disconnect');
+    }
+    if (resume) {
+      void PlayerManager.loadSong(PlayerManager.positionMs, false, true);
+    }
+  }
+
+  static shutdown(): Promise<void> {
+    PlayerManager.sessionGeneration++;
+    if (PlayerManager.shutdownBarrier !== null) {
+      return PlayerManager.shutdownBarrier;
+    }
+    const cleanup = PlayerManager.releaseSession().finally((): void => {
+      PlayerManager.shutdownBarrier = null;
+    });
+    PlayerManager.shutdownBarrier = cleanup;
+    return cleanup;
+  }
+
+  private static async releaseSession(): Promise<void> {
+    const cast = PlayerManager.cast;
+    PlayerManager.playWhenReady = false;
+    PlayerManager.stopContinuousTask();
+    PlayerManager.sleepTimer.cancel();
+    LyricLineTracker.getInstance().setLinesListener(null);
+    PlayerManager.context = null;
+    AVSessionManager.detachControls();
+    try {
+      await Promise.all([cast?.dispose() ?? Promise.resolve(), PlayerManager.silenceLocal().catch(() => {})]);
+    } finally {
+      PlayerManager.cast = null;
+      PlayerManager.castSource = null;
+      await AVSessionManager.release();
+    }
+  }
+
   static initialize(context: common.UIAbilityContext): void {
+    const generation = ++PlayerManager.sessionGeneration;
+    const barrier = PlayerManager.shutdownBarrier;
+    if (barrier === null) {
+      PlayerManager.startSession(context, generation);
+      return;
+    }
+    // Keep the retiring route bound until its disconnect or timeout. Only
+    // the latest Ability may bind after that session has been destroyed.
+    barrier.catch(() => Logger.warn('Previous playback cleanup failed')).then((): void => {
+      if (generation === PlayerManager.sessionGeneration) {
+        PlayerManager.startSession(context, generation);
+      }
+    });
+  }
+
+  private static startSession(context: common.UIAbilityContext, generation: number): void {
     PlayerManager.context = context;
     PlayerManager.publishDefaults();
-    PlayerManager.restoreFromDisk();
-    AVSessionManager.init(context, new PlayerControlListener());
+    PlayerManager.initCast(context, generation);
+    const restore = PlayerManager.restoreFromDisk();
+    const session = AVSessionManager.init(context, new PlayerControlListener());
+    Promise.all([restore, session]).then(() => {
+      if (generation !== PlayerManager.sessionGeneration) {
+        return;
+      }
+      const current = PlayerManager.getCurrentSong();
+      PlayerManager.updateCastEligibility();
+      if (current !== null) {
+        PlayerManager.refreshSessionMetadata(current);
+        PlayerManager.publishSessionPlaybackState();
+      }
+    }).catch(() => Logger.warn('Initial playback state unavailable'));
     BackgroundTaskRunner.init(context);
     // Lyrics are fetched by the UI layer; subscribe to the shared tracker so
     // the whole-song LRC reaches AVMetadata.lyric (scrolling lyrics in the
@@ -620,6 +998,7 @@ export class PlayerManager {
 
   private static setCurrentMediaUrl(url: string | null): void {
     PlayerManager.currentMediaUrl = url;
+    PlayerManager.castUrl = PlayerManager.isListenTogetherActive() ? '' : (url ?? '');
   }
 
   static getCurrentSong(): SongItem | null {
@@ -823,6 +1202,11 @@ export class PlayerManager {
    * settings.
    */
   static onListenTogetherRoomStateChanged(): void {
+    PlayerManager.castUrl = '';
+    PlayerManager.updateCastEligibility();
+    if (PlayerManager.isListenTogetherActive()) {
+      void PlayerManager.cancelCast();
+    }
     PlayerManager.shuffleSmartOrigin = false;
     if (PlayerManager.isListenTogetherActive()) {
       if (shouldDropEnhancedShufflePlan(PlayerManager.buildEnhancedShuffleContext())) {
@@ -881,6 +1265,13 @@ export class PlayerManager {
     const command = createListenTogetherPlaybackCommand('PLAY', source, Date.now());
     command.positionMs = Math.max(0, PlayerManager.positionMs);
     PlayerManager.emitPlaybackCommand(command);
+    if (PlayerManager.isCasting()) {
+      if (PlayerManager.cast?.canSelect() && PlayerManager.status === PlaybackStatus.PAUSED) {
+        PlayerManager.publishStatus(PlaybackStatus.LOADING);
+      }
+      await PlayerManager.cast?.setPlaying(true);
+      return;
+    }
     const player = PlayerManager.player;
     if (player !== null && PlayerManager.progressTrackToken === PlayerManager.trackSelectionToken &&
       (PlayerManager.status === PlaybackStatus.PAUSED || PlayerManager.volumeFader.isFadingOut())) {
@@ -899,7 +1290,7 @@ export class PlayerManager {
       PlayerManager.volumeFader.snapTo(fadeInMs > 0 ? 0 : PlayerManager.getTargetVolume());
       try {
         await player.play();
-        if (selection !== PlayerManager.trackSelectionToken) {
+        if (player !== PlayerManager.player || selection !== PlayerManager.trackSelectionToken) {
           return;
         }
         PlayerManager.startedTrackToken = selection;
@@ -912,6 +1303,9 @@ export class PlayerManager {
         return;
       } catch (error) {
         const e = error as Error;
+        if (player !== PlayerManager.player) {
+          return;
+        }
         Logger.warn(`PlayerManager.play failed: ${e.message}`);
         // A failed resume must not leave the player muted at the fade start.
         PlayerManager.volumeFader.snapTo(PlayerManager.getTargetVolume());
@@ -925,6 +1319,9 @@ export class PlayerManager {
       }
       return;
     }
+    if (PlayerManager.status === PlaybackStatus.COMPLETED && PlayerManager.player === null) {
+      PlayerManager.restoredPositionMs = 0;
+    }
     if (PlayerManager.player === null) {
       // Queue restored from disk but not loaded into AVPlayer yet: resume
       // from the persisted position.
@@ -936,7 +1333,8 @@ export class PlayerManager {
       // ERROR 是播放键的死角：下方分支只处理 PAUSED/COMPLETED，队列加
       // 载全失败停下后（如本地文件授权失效导致整队列跳完）点播放键会
       // 直接穿帮返回。重载当前曲，把播放键恢复成「失败后可重试」。
-      await PlayerManager.loadSong();
+      await PlayerManager.loadSong(PlayerManager.castReturnToken === PlayerManager.trackSelectionToken ?
+        PlayerManager.restoredPositionMs : 0);
       return;
     }
     if (PlayerManager.status === PlaybackStatus.COMPLETED) {
@@ -955,6 +1353,13 @@ export class PlayerManager {
     const command = createListenTogetherPlaybackCommand('PAUSE', source, Date.now());
     command.positionMs = Math.max(0, PlayerManager.positionMs);
     PlayerManager.emitPlaybackCommand(command);
+    if (PlayerManager.isCasting()) {
+      await PlayerManager.cast?.setPlaying(false);
+      if (PlayerManager.status === PlaybackStatus.LOADING) {
+        PlayerManager.castPlayback(false);
+      }
+      return;
+    }
     const player = PlayerManager.player;
     if (player === null) {
       return;
@@ -978,6 +1383,9 @@ export class PlayerManager {
     }
     try {
       await player.pause();
+      if (player !== PlayerManager.player) {
+        return;
+      }
       // Publish immediately (see play()); the AVPlayer stateChange event
       // re-confirms the same value later.
       PlayerManager.publishStatus(PlaybackStatus.PAUSED);
@@ -994,7 +1402,7 @@ export class PlayerManager {
       PlayerManager.restoreListenTogetherAudioRouteMute();
       return;
     }
-    if (PlayerManager.status === PlaybackStatus.PLAYING) {
+    if (PlayerManager.status === PlaybackStatus.PLAYING || (PlayerManager.isCasting() && PlayerManager.playWhenReady)) {
       await PlayerManager.pause();
     } else {
       await PlayerManager.play();
@@ -1017,11 +1425,15 @@ export class PlayerManager {
     const target = PlayerManager.engine.next(force);
     if (target < 0) {
       PlayerManager.shuffleSmartOrigin = false;
+      const selection = PlayerManager.trackSelectionToken;
+      const generation = PlayerManager.loadGeneration;
       if (!auto) {
         await PlayerManager.pause(source);
+        if (selection !== PlayerManager.trackSelectionToken || generation !== PlayerManager.loadGeneration) {
+          return;
+        }
       }
-      PlayerManager.stopContinuousTask();
-      PlayerManager.publishStatus(PlaybackStatus.COMPLETED);
+      await PlayerManager.finishPlayback();
       return;
     }
     PlayerManager.trackSelectionToken += 1;
@@ -1104,7 +1516,13 @@ export class PlayerManager {
    * player state after the clear.
    */
   static async clearQueue(): Promise<void> {
+    PlayerManager.flushPlaybackStatsAsync();
     PlayerManager.playWhenReady = false;
+    PlayerManager.trackSelectionToken++;
+    PlayerManager.queue = [];
+    PlayerManager.setCurrentMediaUrl(null);
+    AVSessionManager.clearMetadata();
+    const clearing = PlayerManager.cancelCast();
     PlayerManager.loadGeneration++;
     PlayerManager.pauseGeneration++;
     PlayerManager.volumeFader.cancel();
@@ -1119,6 +1537,7 @@ export class PlayerManager {
         Logger.warn(`clearQueue stop failed: ${e.message}`);
       }
     }
+    PlayerManager.closeLocalFile();
     PlayerManager.positionMs = 0;
     PlayerManager.durationMs = 0;
     PlayerManager.shuffleSmartOrigin = false;
@@ -1127,6 +1546,7 @@ export class PlayerManager {
     PlayerManager.publishDefaults();
     PlayerManager.publishStatus(PlaybackStatus.IDLE);
     PlayerManager.persistNow();
+    await clearing;
   }
 
   // --------------------------------------------------------------------------
@@ -1344,6 +1764,10 @@ export class PlayerManager {
     timeMs: number,
     source: ListenTogetherPlaybackCommandSource = ListenTogetherPlaybackCommandSource.LOCAL
   ): Promise<void> {
+    if (PlayerManager.isCasting()) {
+      await PlayerManager.cast?.seek(timeMs);
+      return;
+    }
     const player = PlayerManager.player;
     if (player === null) {
       return;
@@ -1497,6 +1921,10 @@ export class PlayerManager {
   }
 
   static setSpeed(speed: number): void {
+    if (PlayerManager.isCasting()) {
+      PlayerManager.cast?.speed(speed);
+      return;
+    }
     PlayerManager.speed = speed;
     AppStorage.setOrCreate(PlaybackConstants.KEY_SPEED, speed);
     PlayerManager.schedulePersist(0);
@@ -1644,7 +2072,7 @@ export class PlayerManager {
     if (song === null || PlayerManager.listenedMs <= 0) {
       return;
     }
-    const key = stableKeyOf(song);
+    const key = PlayerManager.statsKey || stableKeyOf(song);
     const listenMs = PlayerManager.listenedMs;
     PlayerManager.listenedMs = 0;
     PlaybackStatsRepository.recordPlay(key, listenMs, countPlay);
@@ -1674,11 +2102,13 @@ export class PlayerManager {
    * presses play, continuing from the restored position.
    */
   private static async restoreFromDisk(): Promise<void> {
+    const initialSelection = PlayerManager.trackSelectionToken;
+    const session = PlayerManager.sessionGeneration;
     // Load taste weights before restoring so any plan regeneration uses them.
     PlayerManager.shuffleTasteLoadStarted = true;
     await ShuffleTasteRepository.load();
     const state = await PlaybackStateRepository.load();
-    if (state === null) {
+    if (state === null || PlayerManager.trackSelectionToken !== initialSelection || session !== PlayerManager.sessionGeneration) {
       return;
     }
     PlayerManager.applyRestoredState(state);
@@ -1688,7 +2118,8 @@ export class PlayerManager {
     // flight while restore runs.
     const autoplay = await AppPreferences.getBoolean(
       SettingsRepository.KEY_AUTOPLAY_ON_LAUNCH, false);
-    if (autoplay) {
+    if (autoplay && !PlayerManager.isCasting() && session === PlayerManager.sessionGeneration &&
+      PlayerManager.trackSelectionToken === initialSelection + 1) {
       Logger.info('PlayerManager autoplay-on-launch armed, resuming restored session');
       PlayerManager.play().catch((error: Error) => {
         Logger.warn(`autoplay on launch failed: ${error.message}`);
@@ -1736,6 +2167,8 @@ export class PlayerManager {
       // Seed the catalog-declared length before the first play(): without it
       // durationMs stayed 0 until loadSong, and sliders rendered a full bar
       // against the restored position (0:N / 0:00).
+      PlayerManager.statsKey = stableKeyOf(song);
+      PlayerManager.updateCastEligibility();
       if (song.durationMs > 0) {
         PlayerManager.durationMs = song.durationMs;
         PlayerManager.publishDuration();
@@ -1745,8 +2178,12 @@ export class PlayerManager {
     Logger.info(`PlayerManager restored queue: ${state.songs.length} songs at index ${state.queueIndex}`);
   }
 
-  private static async loadSong(startPositionMs: number = 0, isRetry: boolean = false): Promise<void> {
+  private static async loadSong(startPositionMs: number = 0, isRetry: boolean = false,
+    automaticReturn: boolean = false): Promise<void> {
     const generation = ++PlayerManager.loadGeneration;
+    // Only the automatic attempt must fail silent. A manual retry of the
+    // same selection retains its position but may repair a corrupt download.
+    PlayerManager.automaticReturnLoad = automaticReturn ? generation : -1;
     // Any explicit load invalidates a primed native-playlist entry: the
     // bridge's source was predicted for the previous queue position.
     AvPlaylistBridge.abandon();
@@ -1762,6 +2199,13 @@ export class PlayerManager {
     // A retry must not reset the attempt budget: with the reset here the
     // counter never passed 1 and handleLoadFailure retried without a cap,
     // flooding the stream API fast enough to trip platform risk control.
+    if (PlayerManager.isCasting()) {
+      if (PlayerManager.cast?.canSelect() && !PlayerManager.isListenTogetherActive()) {
+        PlayerManager.beginTrackTransition(song, startPositionMs);
+        await PlayerManager.castSong(song, startPositionMs);
+      }
+      return;
+    }
     if (!isRetry) {
       PlayerManager.errorAttempts = 0;
     }
@@ -1778,10 +2222,15 @@ export class PlayerManager {
         return;
       }
     }
-    PlayerManager.beginTrackTransition(song, startPositionMs);
+    if (PlayerManager.castReturnToken === PlayerManager.trackSelectionToken) {
+      PlayerManager.lastTimeMs = startPositionMs;
+      PlayerManager.publishStatus(PlaybackStatus.LOADING);
+    } else {
+      PlayerManager.beginTrackTransition(song, startPositionMs);
+    }
 
     try {
-      const player = await PlayerManager.ensurePlayer();
+      const player = await PlayerManager.ensurePlayer(generation);
       if (generation !== PlayerManager.loadGeneration) {
         return;
       }
@@ -1849,10 +2298,19 @@ export class PlayerManager {
             : media.createMediaSourceWithUrl(resolved.url);
         }
       }
+      if (generation !== PlayerManager.loadGeneration) {
+        return;
+      }
       if (source !== null) {
         await player.setMediaSource(source);
       }
+      if (generation !== PlayerManager.loadGeneration) {
+        return;
+      }
       await PlayerManager.waitForState(['initialized']);
+      if (generation !== PlayerManager.loadGeneration) {
+        return;
+      }
       // Pin the stream to the music usage. This is the only window the SDK
       // accepts it in: the initialized state, before the first prepare().
       //
@@ -1877,6 +2335,9 @@ export class PlayerManager {
         Logger.warn(`setAudioRendererInfo failed: ${e.code} ${e.message}`);
       }
       await player.prepare();
+      if (generation !== PlayerManager.loadGeneration) {
+        return;
+      }
       await PlayerManager.waitForState(['prepared']);
       if (generation !== PlayerManager.loadGeneration) {
         return;
@@ -1949,8 +2410,16 @@ export class PlayerManager {
         Logger.debug(`loadSong superseded for ${song.displayName}: ${e.message}`);
         return;
       }
+      if (PlayerManager.automaticReturnLoad === generation) {
+        PlayerManager.playWhenReady = false;
+        PlayerManager.publishStatus(PlaybackStatus.ERROR);
+        PlayerManager.stopContinuousTask();
+        PlayerManager.castProblem('source');
+        return;
+      }
       Logger.error(`PlayerManager.loadSong failed for ${song.displayName}: ${e.message}`);
-      await PlayerManager.handleLoadFailure();
+      await PlayerManager.handleLoadFailure(PlayerManager.castReturnToken === PlayerManager.trackSelectionToken ?
+        startPositionMs : 0);
     }
   }
 
@@ -1963,10 +2432,12 @@ export class PlayerManager {
    */
   private static beginTrackTransition(song: SongItem, startPositionMs: number): void {
     PlayerManager.flushPlaybackStatsAsync();
+    PlayerManager.statsKey = stableKeyOf(song);
+    PlayerManager.updateCastEligibility();
     PlayerManager.positionMs = startPositionMs;
     PlayerManager.restoredPositionMs = 0;
     PlayerManager.durationMs = song.durationMs;
-    PlayerManager.lastTimeMs = 0;
+    PlayerManager.lastTimeMs = startPositionMs;
     PlayerManager.progressTrackToken = PlayerManager.trackSelectionToken;
     PlayerManager.setCurrentMediaUrl(null);
     // Before any publish* call: it resets the session's lyric caches and its
@@ -2000,96 +2471,29 @@ export class PlayerManager {
   }
 
   private static async resolveLocalStreamUrl(song: SongItem): Promise<ResolvedStream> {
-    const resolved: ResolvedStream = { url: '', catalogKey: '' };
-    if (song.platform !== MusicPlatform.LOCAL) {
-      // A completed download short-circuits network resolution so catalog
-      // tracks stay playable offline (Android offline-first semantics).
-      const downloaded = await DownloadStorage.findCatalogEntry(song);
-      if (downloaded !== null) {
-        const localUrl = PlayerManager.openLocalFd(downloaded.audioPath);
-        if (localUrl.length > 0) {
-          resolved.url = localUrl;
-          resolved.catalogKey = stableKeyOf(song);
-          return resolved;
-        }
+    const generation = PlayerManager.loadGeneration;
+    const local = await openLocalAudioSource(song, false);
+    if (generation !== PlayerManager.loadGeneration || PlayerManager.isCasting()) {
+      if (local !== null) {
+        closeAudioFile(local.file);
       }
-      // A listener may consume the controller's already-resolved stream after
-      // the offline catalog has had a chance to satisfy the request.
-      const authoritativeUrls = PlayerManager.listenTogetherDelegate?.resolveAuthoritativeStreamUrls(song) ?? [];
-      if (authoritativeUrls.length > 0) {
-        resolved.url = authoritativeUrls[0];
-        return resolved;
-      }
-      // NetEase songs fall back to a matched Bilibili source when the direct
-      // stream is unavailable and the setting is on. Upstream 89a8694c: a
-      // transient resolution failure retries (5x, 250ms·n) before giving up.
-      resolved.url = await retrySongUrlResolution<string>(
-        (): Promise<string> => StreamResolver.resolveWithNeteaseAutoFallback(song),
-        (url: string): boolean => url.length === 0
-      );
-      return resolved;
+      return { url: '', catalogKey: '' };
     }
-    // LOCAL：本地文件直开 fd。localFilePath 与 mediaUri 形态可能不同
-    // （目录扫描=沙箱路径，选择器导入=file:// URI），逐候选尝试；全部打
-    // 不开时激活扫描目录的持久授权后重试一轮——系统可能已回收目录权限
-    // （2026-10-13 真机反馈本地歌单无法播放的兜底链）。
-    const localCandidates: string[] = [];
-    if (song.localFilePath.length > 0) {
-      localCandidates.push(song.localFilePath);
-    }
-    if (song.mediaUri.length > 0 && song.mediaUri !== song.localFilePath) {
-      localCandidates.push(song.mediaUri);
-    }
-    resolved.url = PlayerManager.openFirstLocalFd(localCandidates);
-    if (resolved.url.length === 0 && localCandidates.length > 0) {
-      const scanDirUri = SettingsRepository.getString(
-        SettingsRepository.KEY_LOCAL_SCAN_DIRECTORY_URI, '');
-      if (scanDirUri.length > 0
-        && await LocalDirectoryScanner.ensureReadPermission(scanDirUri)) {
-        resolved.url = PlayerManager.openFirstLocalFd(localCandidates);
-      }
-    }
-    return resolved;
-  }
-
-  /** Tries each candidate path in order; '' when none can be opened. */
-  private static openFirstLocalFd(candidates: string[]): string {
-    for (const candidate of candidates) {
-      const url = PlayerManager.openLocalFd(candidate);
-      if (url.length > 0) {
-        return url;
-      }
-    }
-    return '';
-  }
-
-  /** Opens a sandbox audio file for AVPlayer; '' when unreadable. */
-  private static openLocalFd(uri: string): string {
-    if (uri.length === 0) {
-      return '';
-    }
-    // Catalog rows from a user-picked download directory hold file:// URIs;
-    // CoreFileKit needs the converted sandbox path for open/stat.
-    const path = DownloadStorage.resolveFilePath(uri);
-    if (path.length === 0) {
-      return '';
-    }
-    try {
+    if (local !== null) {
       PlayerManager.closeLocalFile();
-      const file = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
-      PlayerManager.localFile = file;
-      // The descriptor is applied through the player's fdSrc property, not
-      // through MediaSourceWithUrl: feeding the fd URL into a network-shaped
-      // MediaSource makes the container sniffer fail with 5400106 even for
-      // clean transfers. size pins the exact payload length for the sniffer.
-      const size = fileIo.statSync(path).size;
-      PlayerManager.pendingLocalDescriptor = { fd: file.fd, offset: 0, length: size };
-      return `fd://${file.fd}?offset=0&size=${size}`;
-    } catch (error) {
-      const e = error as Error;
-      Logger.warn(`open local audio fd failed: ${e.message}`);
-      return '';
+      PlayerManager.localFile = local.file;
+      PlayerManager.pendingLocalDescriptor = { fd: local.file.fd, offset: 0, length: local.length };
+      return { url: `fd://${local.file.fd}?offset=0&size=${local.length}`, catalogKey: local.catalogKey };
     }
+    if (song.platform === MusicPlatform.LOCAL) {
+      return { url: '', catalogKey: '' };
+    }
+    const roomUrls = PlayerManager.listenTogetherDelegate?.resolveAuthoritativeStreamUrls(song) ?? [];
+    const url = roomUrls.length > 0 ? roomUrls[0] : await retrySongUrlResolution<string>(
+      (): Promise<string> => StreamResolver.resolveWithNeteaseAutoFallback(song),
+      (result: string): boolean => result.length === 0
+    );
+    return { url: url, catalogKey: '' };
   }
 
   private static closeLocalFile(): void {
@@ -2106,6 +2510,7 @@ export class PlayerManager {
 
   private static async handleLoadFailure(resumeMs: number = 0,
     dropCorruptDownload: boolean = true): Promise<void> {
+    const failedLoad = PlayerManager.loadGeneration;
     if (PlayerManager.failureGeneration === PlayerManager.loadGeneration) {
       return;
     }
@@ -2138,6 +2543,9 @@ export class PlayerManager {
         const e = error as Error;
         Logger.warn(`catalog self-heal failed: ${e.message}`);
       }
+    }
+    if (failedLoad !== PlayerManager.loadGeneration || PlayerManager.isCasting()) {
+      return;
     }
     PlayerManager.errorAttempts += 1;
     const song = PlayerManager.getCurrentSong();
@@ -2173,25 +2581,48 @@ export class PlayerManager {
     PlayerManager.publishStatus(PlaybackStatus.ERROR);
   }
 
-  private static async ensurePlayer(): Promise<media.AVPlayer> {
+  private static async ensurePlayer(generation: number): Promise<media.AVPlayer> {
     try {
       if (PlayerManager.player !== null) {
         return PlayerManager.player;
       }
       const player = await media.createAVPlayer();
+      if (generation !== PlayerManager.loadGeneration || PlayerManager.isCasting()) {
+        await player.release();
+        throw new Error('Superseded player');
+      }
       PlayerManager.player = player;
-      player.on('stateChange', (state: string) => PlayerManager.onPlayerStateChange(state));
+      const live = (): boolean => PlayerManager.player === player && !PlayerManager.isCasting();
+      player.on('stateChange', (state: string) => {
+        if (live()) {
+          PlayerManager.onPlayerStateChange(state);
+        }
+      });
       player.on('durationUpdate', (durationMs: number) => {
-        if (durationMs > 0) {
+        if (live() && durationMs > 0) {
           PlayerManager.durationMs = durationMs;
           PlayerManager.publishDuration();
         }
       });
-      player.on('timeUpdate', (timeMs: number) => PlayerManager.onTimeUpdate(timeMs));
-      player.on('error', (error: BusinessError) => PlayerManager.onPlayerError(error));
-      player.on('audioInterrupt', (event: audio.InterruptEvent) => PlayerManager.onAudioInterrupt(event));
+      player.on('timeUpdate', (timeMs: number) => {
+        if (live()) {
+          PlayerManager.onTimeUpdate(timeMs);
+        }
+      });
+      player.on('error', (error: BusinessError) => {
+        if (live()) {
+          PlayerManager.onPlayerError(error);
+        }
+      });
+      player.on('audioInterrupt', (event: audio.InterruptEvent) => {
+        if (live()) {
+          PlayerManager.onAudioInterrupt(event);
+        }
+      });
       player.on('audioOutputDeviceChangeWithInfo', (info: audio.AudioStreamDeviceChangeInfo) => {
-        PlayerManager.onOutputDeviceChange(info);
+        if (live()) {
+          PlayerManager.onOutputDeviceChange(info);
+        }
       });
       AvPlaylistBridge.attach(player);
       return player;
@@ -2216,6 +2647,8 @@ export class PlayerManager {
     PlayerManager.notifyStateWaiters(state);
     switch (state) {
       case 'playing':
+        PlayerManager.automaticReturnLoad = -1;
+        PlayerManager.castReturnToken = -1;
         PlayerManager.publishStatus(PlaybackStatus.PLAYING);
         PlayerManager.autoSkipFailures = 0;
         PlayerManager.reconcileStreamDuration();
@@ -2249,6 +2682,19 @@ export class PlayerManager {
     }
   }
 
+  private static async finishPlayback(): Promise<void> {
+    const selection = PlayerManager.trackSelectionToken;
+    const generation = PlayerManager.loadGeneration;
+    PlayerManager.playWhenReady = false;
+    await PlayerManager.cancelCast();
+    if (selection !== PlayerManager.trackSelectionToken || generation !== PlayerManager.loadGeneration) {
+      return;
+    }
+    PlayerManager.stopContinuousTask();
+    PlayerManager.publishStatus(PlaybackStatus.COMPLETED);
+    PlayerManager.persistNow();
+  }
+
   private static async handleCompletion(): Promise<void> {
     if (PlayerManager.isSmartShuffleActive() &&
       PlayerManager.startedTrackToken === PlayerManager.trackSelectionToken) {
@@ -2265,10 +2711,7 @@ export class PlayerManager {
       AvPlaylistBridge.abandon();
       PlayerManager.sleepTimer.cancel();
       PlayerManager.publishSleepState();
-      PlayerManager.publishStatus(PlaybackStatus.COMPLETED);
-      PlayerManager.playWhenReady = false;
-      PlayerManager.stopContinuousTask();
-      PlayerManager.persistNow();
+      await PlayerManager.finishPlayback();
       return;
     }
     // Natural track end is a local playback fact the session must forward
@@ -2283,6 +2726,15 @@ export class PlayerManager {
     const action = PlayerManager.engine.onTrackEnded();
     if (action === TrackEndAction.REPLAY) {
       AvPlaylistBridge.abandon();
+      if (PlayerManager.isCasting()) {
+        const current = PlayerManager.getCurrentSong();
+        if (current !== null) {
+          PlayerManager.positionMs = 0;
+          PlayerManager.playWhenReady = true;
+          await PlayerManager.castSong(current, 0);
+        }
+        return;
+      }
       const player = PlayerManager.player;
       if (player !== null) {
         try {
@@ -2290,10 +2742,16 @@ export class PlayerManager {
           // before the play() below starts (same contract as in loadSong).
           player.seek(0, media.SeekMode.SEEK_PREV_SYNC);
           await player.play();
+          if (player !== PlayerManager.player) {
+            return;
+          }
           PlayerManager.publishStatus(PlaybackStatus.PLAYING);
           return;
         } catch (error) {
           const e = error as Error;
+          if (player !== PlayerManager.player) {
+            return;
+          }
           Logger.warn(`repeat-one restart failed: ${e.message}`);
         }
       }
@@ -2304,15 +2762,17 @@ export class PlayerManager {
       // API 26 native-playlist handover first (gapless); every arbitration
       // above has already agreed to advance, so the kernel swap only decides
       // the *how*. Any mismatch or failure falls back to the loadSong path.
-      if (await PlayerManager.tryNativeAdvance()) {
+      const generation = PlayerManager.loadGeneration;
+      if (!PlayerManager.isCasting() && await PlayerManager.tryNativeAdvance()) {
         return;
       }
-      await PlayerManager.next(true);
+      if (generation === PlayerManager.loadGeneration) {
+        await PlayerManager.next(true);
+      }
       return;
     }
     AvPlaylistBridge.abandon();
-    PlayerManager.stopContinuousTask();
-    PlayerManager.publishStatus(PlaybackStatus.COMPLETED);
+    await PlayerManager.finishPlayback();
   }
 
   /**
@@ -2347,10 +2807,14 @@ export class PlayerManager {
       AvPlaylistBridge.abandon();
       return false;
     }
+    const generation = PlayerManager.loadGeneration;
     const mediaUrl = AvPlaylistBridge.primedMediaUrl();
     if (!(await AvPlaylistBridge.advance())) {
       // Bridge latched itself off; the engine has not moved.
       return false;
+    }
+    if (generation !== PlayerManager.loadGeneration) {
+      return true;
     }
     const target = PlayerManager.engine.next(force);
     PlayerManager.trackSelectionToken += 1;
@@ -2388,7 +2852,7 @@ export class PlayerManager {
       try {
         const selection = PlayerManager.trackSelectionToken;
         await player.play();
-        if (selection !== PlayerManager.trackSelectionToken) {
+        if (player !== PlayerManager.player || selection !== PlayerManager.trackSelectionToken) {
           return true;
         }
         PlayerManager.startedTrackToken = selection;
@@ -2486,7 +2950,12 @@ export class PlayerManager {
     PlayerManager.publishStatus(PlaybackStatus.ERROR);
     PlayerManager.stopContinuousTask();
     PlayerManager.rejectStateWaiters(error.message);
-    PlayerManager.handleLoadFailure();
+    if (PlayerManager.automaticReturnLoad === PlayerManager.loadGeneration) {
+      PlayerManager.playWhenReady = false;
+      return;
+    }
+    void PlayerManager.handleLoadFailure(PlayerManager.castReturnToken === PlayerManager.trackSelectionToken ?
+      PlayerManager.restoredPositionMs : 0);
   }
 
   /**
@@ -2799,7 +3268,7 @@ export class PlayerManager {
   }
 
   private static updateStallWatchdog(status: PlaybackStatus): void {
-    if (status === PlaybackStatus.PLAYING) {
+    if (!PlayerManager.isCasting() && status === PlaybackStatus.PLAYING) {
       PlayerManager.stallDetector.reset();
       if (PlayerManager.stallCheckTimer < 0) {
         // Seed a baseline from the moment the watchdog starts: without it
@@ -2871,7 +3340,8 @@ export class PlayerManager {
    * the quantization in toPlaybackSpeed() rounds it to a different step.
    */
   private static effectivePlaybackSpeed(): number {
-    return effectivePlaybackRate(PlayerManager.speed * PlayerManager.listenTogetherSyncPlaybackRate);
+    return PlayerManager.isCasting() ? PlayerManager.castRate :
+      effectivePlaybackRate(PlayerManager.speed * PlayerManager.listenTogetherSyncPlaybackRate);
   }
 
   private static publishPosition(): void {
@@ -2940,7 +3410,7 @@ export class PlayerManager {
     if (song === null) {
       return;
     }
-    if (AVSessionManager.assetIdOf(song) !== assetId) {
+    if (AVSessionManager.assetIdOf(song) !== assetId && !PlayerManager.cast?.matches(assetId)) {
       Logger.warn('AVSession toggleFavorite for a stale assetId, ignored');
       return;
     }
@@ -3049,7 +3519,8 @@ export class PlayerManager {
     const state = new PersistedPlaybackState(
       PlayerManager.queue,
       currentIndex,
-      PlayerManager.progressTrackToken === PlayerManager.trackSelectionToken ? PlayerManager.positionMs : 0,
+      PlayerManager.progressTrackToken === PlayerManager.trackSelectionToken ?
+        (PlayerManager.isCasting() ? PlayerManager.castConfirmedMs : PlayerManager.positionMs) : 0,
       PlayerManager.engine.repeatMode,
       PlayerManager.engine.shuffle,
       PlayerManager.speed,

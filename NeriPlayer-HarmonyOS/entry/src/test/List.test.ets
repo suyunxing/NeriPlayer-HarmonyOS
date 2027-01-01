@@ -1,3 +1,6 @@
+import castPlaybackTest from './ets/test/CastPlayback.test';
+import castSourceTest from './ets/test/CastSource.test';
+import systemCastTest from './ets/test/SystemCast.test';
 import lrcParserTest from './ets/test/LrcParser.test';
 import yrcLyricsTest from './ets/test/YrcLyrics.test';
 import persistedPlaybackStateTest from './ets/test/PersistedPlaybackState.test';
@@ -137,6 +140,9 @@ import queueEnginePlannedTest from './ets/test/QueueEnginePlanned.test';
 import shufflePersistenceTest from './ets/test/ShufflePersistence.test';
 
 export default function testsuite(): void {
+  castPlaybackTest();
+  castSourceTest();
+  systemCastTest();
   lrcParserTest();
   yrcLyricsTest();
   persistedPlaybackStateTest();

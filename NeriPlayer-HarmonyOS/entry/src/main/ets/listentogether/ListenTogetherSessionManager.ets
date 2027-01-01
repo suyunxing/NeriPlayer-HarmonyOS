@@ -14,7 +14,7 @@ import { Logger } from '../app/Logger';
 import { PlayerManager, ListenTogetherPlaybackDelegate, PlayerCommandListener } from '../player/PlayerManager';
 import { PlayerManagerListenTogetherSurface } from '../player/ListenTogetherPlayerBinding';
 import { SongItem } from '../model/SongItem';
-import { PlaybackStatus } from '../player/PlaybackConstants';
+import { PlaybackConstants, PlaybackStatus } from '../player/PlaybackConstants';
 import { ListenTogetherPreferences } from '../data/listentogether/ListenTogetherPreferences';
 import { resolveListenTogetherServerBaseUrl } from './settings/ListenTogetherServerPreferences';
 import { normalizeListenTogetherBaseUrl } from './network/ListenTogetherBaseUrl';
@@ -187,6 +187,7 @@ import { trustedListenTogetherStreamUrls } from './mapping/ListenTogetherStreamU
 import { ListenTogetherSessionOperationGate } from './session/ListenTogetherSessionOperationGate';
 
 const TAG: string = 'ListenTogetherSession';
+export const CAST_ACTIVE_ERROR: string = 'cast_active';
 const SESSION_STATE_KEY: string = 'listenTogether.sessionState';
 const ROOM_STATE_KEY: string = 'listenTogether.roomState';
 
@@ -525,6 +526,26 @@ export class ListenTogetherSessionManager implements ListenTogetherPlaybackDeleg
   }
   resumeListenerAfterSafetyPause(): void { this.requestListenerSafetyResume(); }
 
+  // Never stop another playback implicitly, including during membership recovery.
+  static hasCastConflict(): boolean {
+    // The system can be connecting before a remote controller exists.
+    return PlayerManager.isCasting() || AppStorage.get<string>(PlaybackConstants.CAST_PHASE) === 'connecting';
+  }
+
+  private requireLocalOutput(baseUrl: string, response?: ListenTogetherRoomResponse): void {
+    if (!ListenTogetherSessionManager.hasCastConflict()) {
+      return;
+    }
+    // Casting may have started from the system panel during the HTTP request.
+    // Release only the newly acquired membership, never an existing room on recovery.
+    if (response && response.roomId && response.token &&
+      (response.roomId !== this.sessionState.roomId || baseUrl !== this.sessionState.baseUrl)) {
+      this.api.leaveRoom(baseUrl, response.roomId, response.token)
+        .catch((): void => Logger.warn('Failed to release room after output changed'));
+    }
+    throw new Error(CAST_ACTIVE_ERROR);
+  }
+
   async createRoom(
     baseUrl: string = resolveListenTogetherServerBaseUrl(),
     queue: SongItem[] = PlayerManager.getQueue(),
@@ -536,6 +557,7 @@ export class ListenTogetherSessionManager implements ListenTogetherPlaybackDeleg
     settings: ListenTogetherRoomSettings = this.roomState?.settings
       ?? ListenTogetherPreferences.roomSettings()
   ): Promise<ListenTogetherRoomResponse> {
+    this.requireLocalOutput(baseUrl);
     const operationGeneration = this.operationGate.begin();
     requireValidListenTogetherRoomCreation(queue, currentIndex, PlayerManager.getCurrentSong());
     const normalizedBaseUrl = normalizeListenTogetherBaseUrl(baseUrl);
@@ -584,6 +606,7 @@ export class ListenTogetherSessionManager implements ListenTogetherPlaybackDeleg
     requestedNickname: string,
     operationGeneration: number
   ): Promise<ListenTogetherRoomResponse> {
+    this.requireLocalOutput(baseUrl);
     const normalizedBaseUrl = normalizeListenTogetherBaseUrl(baseUrl);
     const userUuid = requireValidListenTogetherUserUuid(requestedUserUuid);
     const nickname = requireValidListenTogetherNickname(requestedNickname);
@@ -2184,6 +2207,7 @@ export class ListenTogetherSessionManager implements ListenTogetherPlaybackDeleg
       this.publishStates();
       return;
     }
+    this.requireLocalOutput(baseUrl, response);
     const previousRoomId = this.sessionState.roomId;
     const previousUserUuid = this.sessionState.userUuid;
     // Upstream #359: a user-uuid switch (fresh identity rejoining the same
@@ -2312,6 +2336,7 @@ export class ListenTogetherSessionManager implements ListenTogetherPlaybackDeleg
   }
 
   private publishStates(): void {
+    AppStorage.setOrCreate('listenTogether.inRoom', this.isListenTogetherActive());
     AppStorage.setOrCreate(SESSION_STATE_KEY, JSON.stringify(this.sessionState));
     AppStorage.setOrCreate(ROOM_STATE_KEY, this.roomState === null ? '' : JSON.stringify(this.roomState));
   }

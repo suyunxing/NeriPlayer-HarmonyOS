@@ -18,6 +18,12 @@ export class PlaybackConstants {
   static readonly KEY_SLEEP_ACTIVE: string = 'player.sleepActive';
   static readonly KEY_SLEEP_REMAINING_MIN: string = 'player.sleepRemainingMin';
   static readonly KEY_LT_MUTE_SUPPRESSED: string = 'player.ltMuteSuppressed';
+  static readonly CAST_AVAILABLE: string = 'player.castAvailable';
+  static readonly CAST_PHASE: string = 'player.castPhase';
+  static readonly CAST_DEVICE: string = 'player.castDevice';
+  static readonly CAST_PROGRESS: string = 'player.castProgress';
+  static readonly CAST_CAN_SEEK: string = 'player.castCanSeek';
+  static readonly CAST_CAN_SPEED: string = 'player.castCanSpeed';
 }
 
 export enum PlaybackStatus {

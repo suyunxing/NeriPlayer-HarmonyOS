@@ -27,7 +27,7 @@ export interface TickScheduler {
   cancel(id: number): void;
 }
 
-class SystemTickScheduler implements TickScheduler {
+export class SystemTickScheduler implements TickScheduler {
   schedule(callback: () => void, intervalMs: number): number {
     return setInterval(callback, intervalMs);
   }
