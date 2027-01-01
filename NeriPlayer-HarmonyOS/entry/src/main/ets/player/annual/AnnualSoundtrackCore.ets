@@ -49,6 +49,7 @@ export function annualSeekMs(duration: number): number {
 /** One live report, including its debounce, pending handoff and closing fade. */
 export class AnnualSoundtrackCore {
   private static active: AnnualSoundtrackCore | null = null;
+  private static revision: number = 0;
   private readonly transport: AnnualTransport;
   private readonly timer: AnnualTimer;
   private readonly changed: (status: string) => void;
@@ -71,7 +72,14 @@ export class AnnualSoundtrackCore {
     this.timer = timer;
   }
 
+  static controlRevision(): number {
+    return AnnualSoundtrackCore.revision;
+  }
+
   static interrupt(): void {
+    // The session may already be detached while replay awaits its release.
+    // Borrowing, returning and closing a preview do not count as commands.
+    AnnualSoundtrackCore.revision++;
     const active = AnnualSoundtrackCore.active;
     if (active !== null) {
       active.revoke();
@@ -192,8 +200,8 @@ export class AnnualSoundtrackCore {
     this.alarm = this.timer.after(8000, () => this.fail(id));
     try {
       await clip.prepare(song, () => this.play(id, clip), () => this.fail(id), () => this.end(id), () => {
-        if (this.clip === clip || this.retiring === clip) {
-          this.revoke();
+        if (AnnualSoundtrackCore.active === this && (this.clip === clip || this.retiring === clip)) {
+          AnnualSoundtrackCore.interrupt();
         }
       });
     } catch (_) {

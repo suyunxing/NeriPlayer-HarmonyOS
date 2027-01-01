@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0
 
-import { describe, expect, it } from '@ohos/hypium';
+import { describe, expect, it, MockKit } from '@ohos/hypium';
 import { util } from '@kit.ArkTS';
 import { fileIo } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
@@ -139,6 +139,30 @@ export default function annualReportTest(): void {
           expect(fileIo.statSync(cast.fd).size).assertEqual(cast.length);
         } finally {
           cast.close();
+        }
+      });
+    });
+
+    it('interruptionWhileReleasingRealWavPreventsAnnualReplay', 0, async () => {
+      await withSoundtrack(async (session: AnnualSoundtrackSession, song: SongItem, states: string[]) => {
+        session.show([song]);
+        await waitFor(states, 'playing');
+        const mocks = new MockKit();
+        let starts = 0;
+        try {
+          mocks.mockProperty(PlayerManager, 'playPlaylist', (): Promise<void> => {
+            starts++;
+            return Promise.resolve();
+          });
+          expect(AnnualSoundtrackSession.canReplay()).assertTrue();
+          const replay = AnnualSoundtrackSession.replayAfterRelease([song], () => session.close(false),
+            (): boolean => true, () => { throw new Error('Unexpected replay failure'); });
+          AnnualSoundtrackSession.interrupt();
+          expect(await replay).assertFalse();
+          expect(starts).assertEqual(0);
+          expect(states[states.length - 1]).assertEqual('interrupted');
+        } finally {
+          mocks.clear(PlayerManager);
         }
       });
     });

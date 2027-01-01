@@ -3,7 +3,6 @@
 import { AnnualReport } from '../../data/annual/AnnualReport';
 import { PlaybackStatsRepository } from '../../data/PlaybackStatsRepository';
 import { PlaybackConstants } from '../../player/PlaybackConstants';
-import { PlayerManager } from '../../player/PlayerManager';
 import { AnnualSoundtrackSession } from '../../player/annual/AnnualSoundtrackSession';
 import { accessibility } from '@kit.AccessibilityKit';
 import { annualCursor, pageOffset } from '../annual/AnnualMotion';
@@ -354,14 +353,19 @@ export struct AnnualReportPage {
     this.replaying = true;
     const rev = this.revision;
     try {
-      await this.release(false);
-      if (rev !== this.revision || !this.foreground || !AnnualSoundtrackSession.canReplay()) {
+      const started = await AnnualSoundtrackSession.replayAfterRelease(songs, () => this.release(false),
+        (): boolean => rev === this.revision && this.foreground, () => {
+          this.getUIContext().getPromptAction().showToast({ message: '无法播放年度歌曲' });
+        });
+      if (rev !== this.revision) {
         return;
       }
-      PlayerManager.playPlaylist(songs, 0).catch(() => {
-        this.getUIContext().getPromptAction().showToast({ message: '无法播放年度歌曲' });
-      });
-      Router.pop();
+      if (started) {
+        Router.pop();
+      } else {
+        this.sound = false;
+        this.status = 'interrupted';
+      }
     } finally {
       this.replaying = false;
     }

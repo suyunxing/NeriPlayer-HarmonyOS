@@ -101,6 +101,7 @@ export interface PlayerListener {
 interface AnnualEnginePause {
   current: () => boolean;
   playRequested: boolean;
+  restoreRevision: number;
 }
 
 /**
@@ -1125,10 +1126,13 @@ export class PlayerManager {
     const generation = ++PlayerManager.pauseGeneration;
     const selection = PlayerManager.trackSelectionToken;
     const load = PlayerManager.loadGeneration;
+    const originalRevision = AnnualSoundtrackCore.controlRevision();
+    const wasPlaying = PlayerManager.playWhenReady;
     const request: AnnualEnginePause = {
       current: (): boolean => generation === PlayerManager.pauseGeneration && selection === PlayerManager.trackSelectionToken &&
         load === PlayerManager.loadGeneration && player === PlayerManager.player,
-      playRequested: false
+      playRequested: false,
+      restoreRevision: -1
     };
     PlayerManager.annualEnginePause = request;
     PlayerManager.volumeFader.cancel();
@@ -1142,13 +1146,20 @@ export class PlayerManager {
         PlayerManager.annualPauseResult = null;
         const current = request.current();
         if (!paused && current && PlayerManager.annualEnginePause === request &&
-          player.state === 'playing' && PlayerManager.status === PlaybackStatus.PLAYING) {
+          PlayerManager.status === PlaybackStatus.PLAYING && (player.state === 'playing' || player.state === 'paused') &&
+          (request.playRequested || (wasPlaying && originalRevision === AnnualSoundtrackCore.controlRevision()))) {
           PlayerManager.playWhenReady = true;
           PlayerManager.volumeFader.snapTo(PlayerManager.getTargetVolume());
         }
         resolve(paused && current && player.state === 'paused');
       };
-      const timeout = setTimeout(() => finish(false), 2000);
+      const timeout = setTimeout(() => {
+        // The lease expires, not the AVPlayer request. Its state can precede the callback.
+        if (wasPlaying) {
+          request.restoreRevision = originalRevision;
+        }
+        finish(false);
+      }, 2000);
       PlayerManager.annualPauseResult = finish;
       const rejected = (): void => {
         finish(false);
@@ -2797,8 +2808,15 @@ export class PlayerManager {
         PlayerManager.schedulePersist(0);
         PlayerManager.stopContinuousTask();
         PlayerManager.annualPauseResult?.(true);
-        if (pending?.playRequested && pending.current() && PlayerManager.playWhenReady &&
-          PlayerManager.canResumeLocalAfterAnnual() && PlayerManager.player?.state === 'paused') {
+        if (pending !== null && pending.current() && PlayerManager.playWhenReady &&
+          PlayerManager.player?.state === 'paused') {
+          const resume = pending.playRequested ? PlayerManager.canResumeLocalAfterAnnual() :
+            pending.restoreRevision === AnnualSoundtrackCore.controlRevision() && PlayerManager.canReplayAnnual();
+          if (!resume) {
+            // A revoked timeout must not leave a paused player looking busy to the next preview.
+            PlayerManager.playWhenReady = false;
+            break;
+          }
           // Do not emit a second PLAY to room listeners.
           PlayerManager.volumeFader.snapTo(PlayerManager.getTargetVolume());
           PlayerManager.resumeIfPrepared(PlayerManager.trackSelectionToken, false);
