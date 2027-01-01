@@ -6,11 +6,11 @@ import { fileIo } from '@kit.CoreFileKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { Logger } from '../../app/Logger';
 import { SettingsRepository } from '../../data/SettingsRepository';
-import { DownloadStorage } from '../../download/DownloadStorage';
+import { openLocalAudioSource, closeAudioFile } from '../LocalAudioSource';
 import { MusicPlatform } from '../../model/MusicPlatform';
 import { SongItem } from '../../model/SongItem';
 import { StreamResolver } from '../../network/StreamResolver';
-import { openLocalSong, playbackHeaders } from './PlaybackSource';
+import { playbackHeaders } from './PlaybackSource';
 import { InterruptValues } from '../AudioInterruptPolicy';
 import { VolumeFader } from '../VolumeFader';
 import { AnnualClip, annualSeekMs } from './AnnualSoundtrackCore';
@@ -82,15 +82,20 @@ export class AnnualAvClip implements AnnualClip {
   }
 
   private async assignSource(player: media.AVPlayer, song: SongItem): Promise<void> {
-    if (song.platform === MusicPlatform.LOCAL) {
-      if (await openLocalSong(song, (uri: string): boolean => !this.disposed && this.openFile(player, uri))) {
-        return;
+    const local = await openLocalAudioSource(song, false);
+    if (this.disposed) {
+      if (local !== null) {
+        closeAudioFile(local.file);
       }
-      throw new Error('Annual clip: local file unavailable');
-    }
-    const copy = await DownloadStorage.findCatalogEntry(song);
-    if (this.disposed || (copy !== null && this.openFile(player, copy.audioPath))) {
       return;
+    }
+    if (local !== null) {
+      this.file = local.file;
+      player.fdSrc = { fd: local.file.fd, offset: 0, length: local.length };
+      return;
+    }
+    if (song.platform === MusicPlatform.LOCAL) {
+      throw new Error('Annual clip: local file unavailable');
     }
     // NetEase auto-fallback can cache a URL on its input. Keep that cache
     // private to this attempt, including when resolution outlives the page.
@@ -137,27 +142,6 @@ export class AnnualAvClip implements AnnualClip {
       this.seekTimer = -1;
       ready();
     }
-  }
-
-  private openFile(player: media.AVPlayer, uri: string): boolean {
-    const path = DownloadStorage.resolveFilePath(uri);
-    if (path.length === 0) {
-      return false;
-    }
-    let size: number = 0;
-    try {
-      this.file = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
-      size = fileIo.statSync(this.file.fd).size;
-    } catch (_) {
-      this.closeFile();
-      return false;
-    }
-    if (size <= 0) {
-      this.closeFile();
-      return false;
-    }
-    player.fdSrc = { fd: this.file.fd, offset: 0, length: size };
-    return true;
   }
 
   async play(): Promise<void> {
@@ -229,11 +213,7 @@ export class AnnualAvClip implements AnnualClip {
     const file = this.file;
     this.file = null;
     if (file !== null) {
-      try {
-        fileIo.closeSync(file);
-      } catch (_) {
-        Logger.warn('Annual clip: file close failed');
-      }
+      closeAudioFile(file);
     }
   }
 }

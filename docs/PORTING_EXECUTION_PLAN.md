@@ -227,6 +227,15 @@ fixture 从 Android JVM 测试（`app/src/test/`）摘取**小样本**内嵌进 
 
 ## 6. 里程碑任务看板
 
+### 原生音频投播（2026-12-31）
+
+- [x] 复用 audio AVSession 和系统选择器；接入直链、独立 FD、按需临时缓冲、播放交接、队列与房间互斥。无新增权限、依赖或持久化格式。
+- [x] API 26：`devecocli build --modules entry --build-mode debug`、`hvigorw assembleHap`（`entry@default`、`entry@ohosTest`）成功。`hvigorw test` 新增 28/28，通过数 1408 → 1436，原有 39 失败、3 错误名单无变化。`devecocli check lint` 0 error、65 warning、1 suggestion，与基线一致。NeriP26R 上 `aa test -s class ActsCastPlaybackTest` 5/5，系统面板打开/取消后同曲 0:19 不变。
+- [x] PR #65 审查修复复测（2026-12-31）：`hvigorw test` 本轮新增 15 项，投播 43/43；全量 1493 项、1451 通过，基线 39 失败、3 错误名单不变。`devecocli build`、`hvigorw assembleHap` 主包和测试包通过，`devecocli check lint` 与修复前一致。NeriP26R `ActsCastPlaybackTest` 5/5，系统面板打开、取消后仍为 Firefly 0:19。切设备竞态与倍速用 fake 验证；回切中选曲、显式重试、会话重建和取消提示另用本机替身探针验证，不代表真机接收端实测。
+- [x] PR #65 二次审查（2027-01-01）：修复完播与拖动竞态、设备回选和断开确认、重连时换曲进度、系统倍速发布、曲终等待期间的新播放意图及 HTTP 状态归类。`hvigorw test` 投播 59/59（新增 16），全量 1509 项、1467 通过，39 失败和 3 错误与基线逐项相同。主机替身探针 20/20，`devecocli build`、双目标 `assembleHap` 通过，lint 0 error、65 warning、1 suggestion 无变化。NeriP26R `ActsCastPlaybackTest` 5/5，原生面板打开再取消后保持同曲 0:19；远端交接使用模拟控制器，未实测真实接收端。
+- [ ] 平板与手机横屏布局：本轮 `MatePad Pro 13` 两次启动均未取得可用 HDC 连接，手机旋转后窗口仍为 1256×2760；不记为通过。
+- [ ] 真机分别配 Cast+、DLNA 接收端验收；按 [原生能力 §9](HARMONYOS_NATIVE_FEATURES.md) 记录各音源、设备与控制回报。
+
 > 格式：`- [ ] Mx.y 任务名`。完成时改 `[x]` 并在下一行缩进追加 `- 证据：2026-MM-DD <命令/验证摘要>`。
 
 ### 年度听歌报告（鸿蒙原生扩展，2026-12-31）
@@ -235,6 +244,7 @@ fixture 从 Android JVM 测试（`app/src/test/`）摘取**小样本**内嵌进 
 - [x] 资料库和统计页入口、原生纵向故事、独立 AVPlayer 配乐、9:16 海报、显式替换队列重听。无新增清单权限、签名配置、版本或同步协议变更。
   - 证据：Windows / API 26，`hvigorw test --mode module -p product=default -p buildMode=debug --no-daemon`，按 `test_result.txt` 对账：年度 34/34，全量 1442/1484；原始 dev `01e673dcb` 同环境 1408/1450，39 失败和 3 错误逐条相同（含既有统计保留/滚动窗口用例），不宣称全量全绿。`devecocli build --modules entry entry@ohosTest` 构建两份 debug HAP 通过；`devecocli check lint` 0 错误。
   - 设备：Mate 90 Pro API 26 模拟器，`aa test -b com.sc.neriplayer -m entry_test -s unittest OpenHarmonyTestRunner -s class ActsAnnualReportTest -s timeout 30000` 7/7：真实临时 WAV 的播放、静音、退出、抢占和自然结束，前后比对队列、历史和统计；解码 PNG 并验证尺寸与首行歌名区域像素。切换至 `ActsAnnualStoryTest`（超时 40000）1/1：隔离样本空年与往年切换、八章、不可重听和路由退出。附加 `-s annualGallery 1 -s timeout 150000` 后人工点击保存：取消后可重试，成功路径由 PNG 格式/尺寸、图库提交完成和非空资源 URI 判定，断言通过。单次授权不包含重新打开图库文件；不申请长期读取权限。
+- [x] 与投播整合（2027-01-01，Windows / API 26）：连接投播即中断配乐，投播及回切期间不替换队列；主播放、试听与投播分别持有独立 FD。`hvigorw test` 年度 63/63、投播 59/59，全量 1531/1573，39 个失败与 3 个错误和整合前名单一致。`devecocli build` 主包、ohosTest 通过；`devecocli check lint` 0 错误。Mate X7 模拟器隔离包 `aa test`：年度报告 8/8、动效 2/2、故事 1/1、投播 5/5，含关闭配乐后同曲投播 FD 仍从文件头可读。连接时序由主机替身验证，未连接真实 Cast+ / DLNA 接收端。
 - [x] 声音旅行（2026-12-31）：最多十章。九幅原创离线插图用 `$rawfile` 加载；开场和关键词从年榜取不同封面，四季取季内月份代表曲，选月、单日与歌手按自身归档摘要回查。无有效封面时展示风景，不从试听备选曲冒认代表曲。关键词和占比由冻结报告派生，不使用云端分析、不变更统计和归档结构。
   - Windows API 26：分别 `devecocli build --modules entry` 和 `--modules entry@ohosTest`。同上 `hvigorw test`，年度 42/42（含四季分组、百分比取整、关键词、遮蔽与曲目匹配），全量 1450/1492，沿用上轮 39 个失败及 3 个错误。`devecocli check lint` 无错误。
   - Mate 90 Pro 模拟器：`ActsAnnualReportTest` 7/7、`ActsAnnualStoryTest` 1/1；后者检查空年切换、封面解码、十章进度、四季与月份切换、关键词及退出。另用临时虚构封面采图对比四季及 7 月→4 月；原模拟图、截图和采图逻辑均不入库。新版分享图验证 PNG 尺寸及标题区域，系统图库授权写入沿用首版证据。在线真实曲库、实体设备及多尺寸仍待复核。

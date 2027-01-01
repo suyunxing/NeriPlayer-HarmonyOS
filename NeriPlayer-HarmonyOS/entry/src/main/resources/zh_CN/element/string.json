@@ -171,6 +171,94 @@
     {
       "name": "playlist_merge_action",
       "value": "合并"
+    },
+    {
+      "name": "cast_picker",
+      "value": "选择音频输出或投播设备"
+    },
+    {
+      "name": "cast_output_only",
+      "value": "选择音频输出，一起听期间不支持投播"
+    },
+    {
+      "name": "cast_connecting",
+      "value": "正在连接投播设备…"
+    },
+    {
+      "name": "cast_preparing",
+      "value": "正在准备投播…"
+    },
+    {
+      "name": "cast_preparing_progress",
+      "value": "准备投播 %s"
+    },
+    {
+      "name": "cast_remote",
+      "value": "正在投播"
+    },
+    {
+      "name": "cast_remote_device",
+      "value": "投播至 %s"
+    },
+    {
+      "name": "cast_returning",
+      "value": "正在切回本机…"
+    },
+    {
+      "name": "cast_failed",
+      "value": "投播失败"
+    },
+    {
+      "name": "cast_return_local",
+      "value": "切回本机播放"
+    },
+    {
+      "name": "cast_cancel_prepare",
+      "value": "取消投播准备"
+    },
+    {
+      "name": "cast_cancel_pending",
+      "value": "投播尚未断开，请稍后重试"
+    },
+    {
+      "name": "cast_error",
+      "value": "投播失败，请检查设备和网络后重试"
+    },
+    {
+      "name": "cast_seek_unsupported",
+      "value": "当前投播设备不支持调整进度"
+    },
+    {
+      "name": "cast_speed_label",
+      "value": "播放速度 %s 倍，点击选择"
+    },
+    {
+      "name": "cast_speed_unsupported",
+      "value": "当前投播设备不支持调整倍速"
+    },
+    {
+      "name": "cast_disconnected",
+      "value": "投播连接已断开"
+    },
+    {
+      "name": "cast_local_unavailable",
+      "value": "无法读取本地音频进行投播，请检查文件及访问权限"
+    },
+    {
+      "name": "cast_room_title",
+      "value": "停止投播并继续？"
+    },
+    {
+      "name": "cast_room_message",
+      "value": "一起听仅支持普通音频输出。继续将停止投播并暂停播放，取消则保持当前播放。"
+    },
+    {
+      "name": "cast_room_confirm",
+      "value": "停止投播并继续"
+    },
+    {
+      "name": "cast_room_blocked",
+      "value": "投播尚未断开，无法进入一起听房间"
     }
   ]
 }

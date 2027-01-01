@@ -194,6 +194,64 @@ async function playDuringHandoff(thenPause: boolean, switchTrack: boolean,
 
 export default function annualSoundtrackTest(): void {
   describe('AnnualSoundtrack', () => {
+    it('castConnectionRevokesAudiblePreviewEvenIfTheRouteReturnsToLocal', 0, async () => {
+      const mocks = new MockKit();
+      const rig = new Rig();
+      try {
+        mocks.mockProperty(AppStorage, 'setOrCreate', (): void => {});
+        const phase = mocks.mockPrivateFunc(PlayerManager, 'castPhase') as
+          (name: string, device: string, progress: number) => void;
+        const clip = await rig.start();
+        phase('local', '', -1);
+        expect(clip.releases).assertEqual(0);
+        phase('connecting', '', -1);
+        phase('local', '', -1);
+        await rig.session.close(true);
+        expect(rig.status).assertEqual('interrupted');
+        expect(clip.releases).assertEqual(1);
+        expect(clip.fading).assertFalse();
+        expect(rig.resumes).assertEqual(0);
+      } finally {
+        await rig.session.close(false);
+        mocks.clear(PlayerManager);
+        mocks.clear(AppStorage);
+      }
+    });
+
+    it('castBlocksAnnualPlaybackWhileConnectingRemoteOrReturning', 0, () => {
+      const mocks = new MockKit();
+      let phase = 'local';
+      let active = false;
+      try {
+        mocks.mockProperty(AppStorage, 'get', (): string => phase);
+        mocks.mockProperty(PlayerManager, 'isCasting', (): boolean => active);
+        expect(PlayerManager.canReplayAnnual()).assertTrue();
+        phase = 'connecting';
+        expect(PlayerManager.canReplayAnnual()).assertFalse();
+        active = true;
+        for (const value of ['preparing', 'remote', 'returning', 'failed', 'local']) {
+          phase = value;
+          expect(PlayerManager.canReplayAnnual()).assertFalse();
+        }
+        active = false;
+        expect(PlayerManager.canReplayAnnual()).assertTrue();
+      } finally {
+        mocks.clear(PlayerManager);
+        mocks.clear(AppStorage);
+      }
+    });
+
+    it('pendingCastConnectionDoesNotSwallowExplicitMainPlayerPlay', 0, async () => {
+      const mocks = new MockKit();
+      try {
+        mocks.mockProperty(AppStorage, 'get', (): string => 'connecting');
+        expect(PlayerManager.canReplayAnnual()).assertFalse();
+        expect(await playDuringHandoff(false, false)).assertEqual(1);
+      } finally {
+        mocks.clear(AppStorage);
+      }
+    });
+
     it('explicitPlaySurvivesAnnualPauseConfirmationOnlyForTheCurrentTrack', 0, async () => {
       expect(await playDuringHandoff(false, false)).assertEqual(1);
       expect(await playDuringHandoff(true, false)).assertEqual(0);

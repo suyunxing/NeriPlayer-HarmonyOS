@@ -90,7 +90,7 @@ export default class EntryAbility extends UIAbility {
     AnnualSoundtrackSession.interrupt();
     PlayerManager.flushPlaybackStatsAsync();
     PlayerManager.persistNow();
-    AVSessionManager.release();
+    PlayerManager.shutdown().catch(() => hilog.warn(DOMAIN, TAG, 'Playback shutdown failed'));
     ListenTogetherSessionManager.getInstance().destroy().catch((error: Object): void => {
       hilog.warn(DOMAIN, TAG, 'Listen Together destroy failed: %{public}s', (error as Error).message);
     });
@@ -143,6 +143,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
+    AVSessionManager.refreshCast();
     AppStorage.setOrCreate('app_foreground', true);
     const year = new Date().getFullYear();
     if (this.annualYear > 0 && this.annualYear !== year) {

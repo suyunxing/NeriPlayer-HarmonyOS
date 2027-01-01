@@ -12,6 +12,7 @@ import { MusicPlatform } from '../../../main/ets/model/MusicPlatform';
 import { stableKeyOf } from '../../../main/ets/model/SongIdentity';
 import { SongItem } from '../../../main/ets/model/SongItem';
 import { PlayerManager } from '../../../main/ets/player/PlayerManager';
+import { CastSource } from '../../../main/ets/player/cast/CastSource';
 import { AnnualSoundtrackSession } from '../../../main/ets/player/annual/AnnualSoundtrackSession';
 import { sampleSleeve } from './AnnualFixture';
 import { annualCoverSeed } from '../../../main/ets/view/annual/AnnualCoverSeed';
@@ -120,6 +121,25 @@ export default function annualReportTest(): void {
         await sleep(600);
         expect(states[states.length - 1]).assertEqual('muted');
         expect(states.lastIndexOf('playing')).assertEqual(states.indexOf('playing'));
+      });
+    });
+
+    it('closingAnnualWavKeepsTheCastDescriptorReadableAtItsOwnOffset', 0, async () => {
+      await withSoundtrack(async (session: AnnualSoundtrackSession, song: SongItem, states: string[]) => {
+        const cast = await new CastSource('').resolve(song, '', (): void => {
+          throw new Error('Unexpected download for local WAV');
+        });
+        try {
+          session.show([song]);
+          await waitFor(states, 'playing');
+          await session.close(false);
+          const header = new ArrayBuffer(4);
+          expect(fileIo.readSync(cast.fd, header)).assertEqual(4);
+          expect(new DataView(header).getUint32(0)).assertEqual(0x52494646);
+          expect(fileIo.statSync(cast.fd).size).assertEqual(cast.length);
+        } finally {
+          cast.close();
+        }
       });
     });
 

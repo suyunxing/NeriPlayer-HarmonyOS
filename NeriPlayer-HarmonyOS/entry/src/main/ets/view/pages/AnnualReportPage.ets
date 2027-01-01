@@ -2,6 +2,7 @@
 
 import { AnnualReport } from '../../data/annual/AnnualReport';
 import { PlaybackStatsRepository } from '../../data/PlaybackStatsRepository';
+import { PlaybackConstants } from '../../player/PlaybackConstants';
 import { PlayerManager } from '../../player/PlayerManager';
 import { AnnualSoundtrackSession } from '../../player/annual/AnnualSoundtrackSession';
 import { accessibility } from '@kit.AccessibilityKit';
@@ -20,6 +21,7 @@ import { Router } from '../Router';
 export struct AnnualReportPage {
   @StorageProp('ui.topInsetVp') topInset: number = 0;
   @StorageProp('ui.bottomLiftVp') bottomInset: number = 0;
+  @StorageProp(PlaybackConstants.CAST_PHASE) castPhase: string = 'local';
   @StorageProp('annual.generation') @Watch('invalidate') generation: number = 0;
   @StorageProp('app_foreground') @Watch('visibilityChanged') foreground: boolean = true;
   @State private report: AnnualReport = new AnnualReport();
@@ -374,7 +376,8 @@ export struct AnnualReportPage {
       if (this.chapters.length > 0) {
         Text(`${this.page + 1} / ${this.chapters.length}`).fontColor(this.palette.soft).fontSize(13).fontWeight(FontWeight.Medium)
         Blank()
-        Button(this.soundText()).id('annual.sound').height(40).fontSize(13)
+        Button(this.castPhase === 'local' ? this.soundText() : '投播中 · 仅浏览')
+          .id('annual.sound').height(40).fontSize(13).enabled(this.castPhase === 'local')
           .fontColor(this.palette.ink).backgroundColor(this.palette.tint)
           .onClick(() => {
             this.sound = !this.sound;
@@ -446,9 +449,10 @@ export struct AnnualReportPage {
         }
       }.width('100%')
       if (this.page === this.chapters.length - 1) {
-        Button(AnnualSoundtrackSession.canReplay() ? '重听年度歌曲 · 将替换当前队列' : '当前播放状态仅可浏览')
+        Button(this.castPhase === 'local' && AnnualSoundtrackSession.canReplay() ?
+          '重听年度歌曲 · 将替换当前队列' : '当前播放状态仅可浏览')
           .id('annual.replay').height(44).width('100%').fontSize(14).fontColor(this.palette.paper)
-          .enabled(!this.replaying && AnnualSoundtrackSession.canReplay() &&
+          .enabled(!this.replaying && this.castPhase === 'local' && AnnualSoundtrackSession.canReplay() &&
             replaySongs(this.report, this.edition.songs).length > 0)
           .backgroundColor(this.palette.ink).onClick(() => this.replay())
       }
