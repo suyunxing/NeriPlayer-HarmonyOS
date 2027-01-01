@@ -75,9 +75,13 @@ export class SystemCastRoute {
     }
     if (state === avSession.ConnectionState.STATE_DISCONNECTED) {
       if (this.state.tracks(remote.deviceId)) {
-        this.query++;
         const pending = this.state.pending();
-        this.notifyLoss(pending, this.state.disconnect(remote.deviceId));
+        const disconnected = this.state.disconnect(remote.deviceId, () => this.events.retire?.());
+        // Retiring the old port alone must not discard an in-flight output confirmation.
+        if (disconnected || pending !== this.state.pending() || !this.state.active()) {
+          this.query++;
+        }
+        this.notifyLoss(pending, disconnected);
         if (this.state.needsRefresh()) {
           void this.refresh();
         }

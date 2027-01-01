@@ -3,6 +3,7 @@
 import { BusinessError } from '@kit.BasicServicesKit';
 import { trustedListenTogetherStreamUrl } from '../../listentogether/mapping/ListenTogetherStreamUrlPolicy';
 import { ListenTogetherChannels } from '../../listentogether/protocol/ListenTogetherChannels';
+import { StrictStreamError, StrictStreamFailure } from '../../network/HttpStreamDownloader';
 import { streamHeadersFor } from '../../network/StreamHeaders';
 
 export const CAST_LIMIT: number = 128 * 1024 * 1024;
@@ -135,6 +136,20 @@ export class CastBody {
     }
     this.expected = length;
     return true;
+  }
+
+  streamFailure(error: Error): CastSourceError {
+    // Rejected headers are provisional until the transport supplies its final status.
+    if (error instanceof StrictStreamError) {
+      if (error.kind === StrictStreamFailure.STATUS) {
+        return new CastSourceError(CastStage.RESPONSE, CastReason.STATUS, error.code);
+      }
+      if (error.kind === StrictStreamFailure.TIMEOUT) {
+        return new CastSourceError(CastStage.REQUEST, CastReason.TIMEOUT);
+      }
+      return new CastSourceError(CastStage.REQUEST, CastReason.TRANSPORT, error.code);
+    }
+    return this.failure ?? CastSourceError.from(error, CastStage.REQUEST, CastReason.TRANSPORT);
   }
 
   accept(bytes: number): boolean {

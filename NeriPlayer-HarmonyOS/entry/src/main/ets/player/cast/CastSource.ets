@@ -6,9 +6,7 @@ import { buildBiliCookieHeader } from '../../data/auth/BiliAuth';
 import { BiliCookieRepository } from '../../data/auth/BiliCookieRepository';
 import { MusicPlatform } from '../../model/MusicPlatform';
 import { SongItem } from '../../model/SongItem';
-import {
-  HttpStreamDownloader, StreamDownloadHeaders, StrictStreamError, StrictStreamFailure
-} from '../../network/HttpStreamDownloader';
+import { HttpStreamDownloader, StreamDownloadHeaders } from '../../network/HttpStreamDownloader';
 import { streamHeadersFor } from '../../network/StreamHeaders';
 import { StreamResolver } from '../../network/StreamResolver';
 import { closeAudioFile, LocalAudioSource, openAudioFile, openLocalAudioSource } from '../LocalAudioSource';
@@ -223,19 +221,7 @@ export class CastSource {
           }
         });
       } catch (error) {
-        // Callback rejection is deliberately generic in the shared downloader.
-        if (body.failure !== null) {
-          throw body.failure;
-        }
-        if (error instanceof StrictStreamError) {
-          if (error.kind === StrictStreamFailure.STATUS) {
-            throw new CastSourceError(CastStage.RESPONSE, CastReason.STATUS, error.code);
-          }
-          if (error.kind === StrictStreamFailure.TIMEOUT) {
-            throw new CastSourceError(CastStage.REQUEST, CastReason.TIMEOUT);
-          }
-        }
-        throw CastSourceError.from(error as Error, CastStage.REQUEST, CastReason.TRANSPORT);
+        throw body.streamFailure(error as Error);
       } finally {
         closeAudioFile(writer);
       }

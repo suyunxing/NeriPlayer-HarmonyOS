@@ -4,6 +4,7 @@ export interface CastRouteEvents {
   available: (value: boolean) => void;
   connecting: (active: boolean) => void;
   connected: (device: string, port: CastPort) => void;
+  retire?: () => void;
   disconnected: () => void;
   failed: () => void;
 }

@@ -3,13 +3,107 @@
 import { describe, expect, it } from '@ohos/hypium';
 import { BusinessError } from '@kit.BasicServicesKit';
 import {
+  HttpStreamDownloader, StreamDownloadHeaders, StreamEvents, StrictStreamOptions
+} from '../../../main/ets/network/HttpStreamDownloader';
+import {
   CAST_LIMIT, CastBody, CastReason, CastRoute, castRoute, CastSourceError, CastStage
 } from '../../../main/ets/player/cast/CastSourcePolicy';
+
+// Drive the same event handlers as NetworkKit, without a socket or a cache file.
+async function rejectedHtml(status: Promise<number>, endFirst: boolean, cancel: boolean = false,
+  deadlineMs: number = 5000): Promise<string> {
+  const body = new CastBody();
+  let chunks = 0;
+  let progress = 0;
+  let destroyed = 0;
+  let abort: () => void = (): void => { throw new Error('abort not bound'); };
+  const result = HttpStreamDownloader.receive({
+    onHeaders: (metadata: StreamDownloadHeaders): void => {
+      if (!body.headers(metadata.contentType, metadata.contentLength, metadata.contentRange, 2 * CAST_LIMIT)) {
+        throw new Error('invalid cast response');
+      }
+    },
+    onData: (): boolean => {
+      chunks++;
+      return false;
+    },
+    onProgress: (): void => { progress++; }
+  }, (events: StreamEvents): Promise<number> => {
+    const headers: Record<string, string> = { 'Content-Type': 'text/html; private', 'Content-Length': '8' };
+    events.headersReceive(headers);
+    events.dataReceive(new ArrayBuffer(8));
+    events.dataReceiveProgress({ receiveSize: 8, totalSize: 8 });
+    if (endFirst) {
+      events.dataEnd();
+    }
+    return status;
+  }, (): void => { destroyed++; }, {
+    deadlineMs: deadlineMs,
+    bindAbort: (stop: () => void): void => { abort = stop; }
+  });
+  expect(destroyed).assertEqual(0);
+  if (cancel) {
+    abort();
+  }
+  try {
+    await result;
+  } catch (error) {
+    expect(destroyed).assertEqual(1);
+    expect(chunks).assertEqual(0);
+    expect(progress).assertEqual(0);
+    expect(body.failure?.reason).assertEqual(CastReason.HEADERS);
+    if (cancel) {
+      return (error as Error).message;
+    }
+    return body.streamFailure(error as Error).diagnostic();
+  }
+  throw new Error('HTML response accepted');
+}
 
 export default function castSourceTest(): void {
   describe('CastSource', () => {
     const now = 1700000000000;
     const free = 2 * CAST_LIMIT;
+
+    it('prefersLateHttpStatusToHtmlEvenAfterDataEnd', 0, async () => {
+      expect(await rejectedHtml(Promise.resolve(403), true))
+        .assertEqual('Cast source failed stage=response reason=status code=403');
+      expect(await rejectedHtml(Promise.resolve(429), false))
+        .assertEqual('Cast source failed stage=response reason=status code=429');
+    });
+
+    it('reportsRejectedHeadersOnlyForSuccessfulHttpStatus', 0, async () => {
+      for (const code of [200, 206]) {
+        expect(await rejectedHtml(Promise.resolve(code), code === 200))
+          .assertEqual('Cast source failed stage=response reason=headers');
+      }
+      const failure = new Error('private response') as BusinessError;
+      failure.code = 2300028;
+      expect(await rejectedHtml(Promise.reject(failure), true))
+        .assertEqual('Cast source failed stage=cache_request reason=transport code=2300028');
+    });
+
+    it('keepsAbortAndDeadlineActiveWhileWaitingForStatus', 0, async () => {
+      const pending = new Promise<number>(() => {});
+      expect(await rejectedHtml(pending, true, true)).assertEqual('aborted');
+      expect(await rejectedHtml(pending, false, false, 0))
+        .assertEqual('Cast source failed stage=cache_request reason=timeout');
+    });
+
+    it('waitsForStatusAfterDataEndOnlyForStrictStreams', 0, async () => {
+      const start = (events: StreamEvents): Promise<number> => {
+        events.dataEnd();
+        return Promise.resolve(206);
+      };
+      const strict: StrictStreamOptions = { deadlineMs: 5000, bindAbort: (): void => {} };
+      for (const mode of [true, false]) {
+        const code = await HttpStreamDownloader.receive({
+          onHeaders: (): void => {},
+          onData: (): boolean => true
+        }, start, (): void => {}, mode ? strict : undefined);
+        expect(code).assertEqual(mode ? 206 : 0);
+      }
+    });
 
     it('retainsOnlyStructuredFailureAcrossCacheAndResolve', 0, () => {
       const raw = new Error('https://example.org/private?token=x Cookie: secret /data/private') as BusinessError;

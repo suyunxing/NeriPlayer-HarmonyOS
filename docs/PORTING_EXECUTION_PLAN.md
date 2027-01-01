@@ -232,6 +232,7 @@ fixture 从 Android JVM 测试（`app/src/test/`）摘取**小样本**内嵌进 
 - [x] 复用 audio AVSession 和系统选择器；接入直链、独立 FD、按需临时缓冲、播放交接、队列与房间互斥。无新增权限、依赖或持久化格式。
 - [x] API 26：`devecocli build --modules entry --build-mode debug`、`hvigorw assembleHap`（`entry@default`、`entry@ohosTest`）成功。`hvigorw test` 新增 28/28，通过数 1408 → 1436，原有 39 失败、3 错误名单无变化。`devecocli check lint` 0 error、65 warning、1 suggestion，与基线一致。NeriP26R 上 `aa test -s class ActsCastPlaybackTest` 5/5，系统面板打开/取消后同曲 0:19 不变。
 - [x] PR #65 审查修复复测（2026-12-31）：`hvigorw test` 本轮新增 15 项，投播 43/43；全量 1493 项、1451 通过，基线 39 失败、3 错误名单不变。`devecocli build`、`hvigorw assembleHap` 主包和测试包通过，`devecocli check lint` 与修复前一致。NeriP26R `ActsCastPlaybackTest` 5/5，系统面板打开、取消后仍为 Firefly 0:19。切设备竞态与倍速用 fake 验证；回切中选曲、显式重试、会话重建和取消提示另用本机替身探针验证，不代表真机接收端实测。
+- [x] PR #65 二次审查（2027-01-01）：修复完播与拖动竞态、设备回选和断开确认、重连时换曲进度、系统倍速发布、曲终等待期间的新播放意图及 HTTP 状态归类。`hvigorw test` 投播 59/59（新增 16），全量 1509 项、1467 通过，39 失败和 3 错误与基线逐项相同。主机替身探针 20/20，`devecocli build`、双目标 `assembleHap` 通过，lint 0 error、65 warning、1 suggestion 无变化。NeriP26R `ActsCastPlaybackTest` 5/5，原生面板打开再取消后保持同曲 0:19；远端交接使用模拟控制器，未实测真实接收端。
 - [ ] 平板与手机横屏布局：本轮 `MatePad Pro 13` 两次启动均未取得可用 HDC 连接，手机旋转后窗口仍为 1256×2760；不记为通过。
 - [ ] 真机分别配 Cast+、DLNA 接收端验收；按 [原生能力 §9](HARMONYOS_NATIVE_FEATURES.md) 记录各音源、设备与控制回报。
 

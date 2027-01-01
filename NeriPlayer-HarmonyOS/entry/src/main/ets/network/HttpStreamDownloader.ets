@@ -55,6 +55,14 @@ export interface StreamDownloadCallbacks {
   onProgress?: (received: number, total: number) => void;
 }
 
+/** NetworkKit emits these events independently of the HTTP status promise. */
+export interface StreamEvents {
+  headersReceive: (headers: Object) => void;
+  dataReceive: (chunk: ArrayBuffer) => void;
+  dataReceiveProgress: (info: http.DataReceiveProgressInfo) => void;
+  dataEnd: () => void;
+}
+
 /**
  * Streaming HTTP download over requestInStream, supporting Range/If-Range
  * resume requests (mirroring the Android OkHttp-based transfer core).
@@ -76,10 +84,45 @@ export class HttpStreamDownloader {
     extraHeaders: Record<string, string> = {},
     strict?: StrictStreamOptions
   ): Promise<number> {
+    const header: Record<string, string> = {
+      'User-Agent': HttpClient.DEFAULT_UA
+    };
+    for (const key of Object.keys(extraHeaders)) {
+      header[key] = extraHeaders[key];
+    }
+    if (rangeStart >= 0) {
+      header['Range'] = `bytes=${rangeStart}-`;
+      if (validator.length > 0) {
+        header['If-Range'] = validator;
+      }
+    }
+    const options: http.HttpRequestOptions = {
+      method: http.RequestMethod.GET,
+      header: header,
+      connectTimeout: timeoutMs,
+      readTimeout: timeoutMs,
+      usingProxy: HttpClient.usingProxyValue()
+    };
+    if (strict !== undefined) {
+      options.maxRedirects = 0;
+      options.usingCache = false;
+    }
     const request = http.createHttp();
+    return HttpStreamDownloader.receive(callbacks, (events: StreamEvents): Promise<number> => {
+      request.on('headersReceive', events.headersReceive);
+      request.on('dataReceive', events.dataReceive);
+      request.on('dataReceiveProgress', events.dataReceiveProgress);
+      request.on('dataEnd', events.dataEnd);
+      return request.requestInStream(url, options);
+    }, (): void => request.destroy(), strict);
+  }
+
+  static receive(callbacks: StreamDownloadCallbacks, start: (events: StreamEvents) => Promise<number>,
+    destroy: () => void, strict?: StrictStreamOptions): Promise<number> {
     return new Promise<number>((resolve, reject) => {
       let received = 0;
       let ended = false;
+      let rejectedHeaders = false;
       let timer = -1;
       let settled = false;
       // Latest response code known from the requestInStream promise. dataEnd
@@ -95,14 +138,14 @@ export class HttpStreamDownloader {
           clearTimeout(timer);
         }
         try {
-          request.destroy();
+          destroy();
         } catch (error) {
           // A failed destroy must not prevent settlement or propagate out of cancel().
         }
         fn();
       };
-      request.on('headersReceive', (rawHeader: Object) => {
-        if (settled) {
+      const headersReceive = (rawHeader: Object): void => {
+        if (settled || rejectedHeaders) {
           return;
         }
         const header = rawHeader as Record<string, string>;
@@ -121,7 +164,12 @@ export class HttpStreamDownloader {
           try {
             callbacks.onHeaders(metadata);
           } catch (error) {
-            finish(() => reject(new Error('invalid stream headers')));
+            // An HTML error page can arrive before its 403/429. Drop the body,
+            // but keep the request alive for the status under the original deadline.
+            rejectedHeaders = true;
+            if (responseCode !== 0) {
+              finish(() => reject(new Error('invalid stream headers')));
+            }
           }
           return;
         }
@@ -143,9 +191,9 @@ export class HttpStreamDownloader {
           }
         }
         callbacks.onHeaders(parsed);
-      });
-      request.on('dataReceive', (chunk: ArrayBuffer) => {
-        if (settled) {
+      };
+      const dataReceive = (chunk: ArrayBuffer): void => {
+        if (settled || rejectedHeaders) {
           return;
         }
         received += chunk.byteLength;
@@ -153,46 +201,28 @@ export class HttpStreamDownloader {
           finish(() => reject(new Error('aborted')));
           return;
         }
-      });
-      request.on('dataReceiveProgress', (info: http.DataReceiveProgressInfo) => {
-        if (!settled && callbacks.onProgress !== undefined) {
+      };
+      const dataReceiveProgress = (info: http.DataReceiveProgressInfo): void => {
+        if (!settled && !rejectedHeaders && callbacks.onProgress !== undefined) {
           callbacks.onProgress(info.receiveSize, info.totalSize);
         }
-      });
-      request.on('dataEnd', () => {
+      };
+      const dataEnd = (): void => {
         ended = true;
         if (strict === undefined || responseCode !== 0) {
           finish(() => resolve(responseCode));
         }
-      });
-      const header: Record<string, string> = {
-        'User-Agent': HttpClient.DEFAULT_UA
-      };
-      for (const key of Object.keys(extraHeaders)) {
-        header[key] = extraHeaders[key];
-      }
-      if (rangeStart >= 0) {
-        header['Range'] = `bytes=${rangeStart}-`;
-        if (validator.length > 0) {
-          header['If-Range'] = validator;
-        }
-      }
-      const options: http.HttpRequestOptions = {
-        method: http.RequestMethod.GET,
-        header: header,
-        connectTimeout: timeoutMs,
-        readTimeout: timeoutMs,
-        usingProxy: HttpClient.usingProxyValue()
       };
       if (strict !== undefined) {
-        options.maxRedirects = 0;
-        options.usingCache = false;
         timer = setTimeout(() => finish(() => reject(new StrictStreamError(StrictStreamFailure.TIMEOUT))),
           strict.deadlineMs);
         strict.bindAbort(() => finish(() => reject(new Error('aborted'))));
       }
       try {
-        request.requestInStream(url, options).then((code: number) => {
+        if (settled) {
+          return;
+        }
+        start({ headersReceive, dataReceive, dataReceiveProgress, dataEnd }).then((code: number) => {
           if (settled) {
             return;
           }
@@ -200,6 +230,8 @@ export class HttpStreamDownloader {
           if (strict !== undefined) {
             if (code !== 200 && code !== 206) {
               finish(() => reject(new StrictStreamError(StrictStreamFailure.STATUS, code)));
+            } else if (rejectedHeaders) {
+              finish(() => reject(new Error('invalid stream headers')));
             } else if (ended) {
               finish(() => resolve(code));
             }

@@ -79,6 +79,7 @@ export class CastPlaybackCoordinator {
   private playing: boolean = false;
   private pending: string = '';
   private closing: boolean = false;
+  private awaitingOutput: boolean = false;
   private broken: boolean = false;
   private disposed: boolean = false;
   private returnWaiters: Array<(ok: boolean) => void> = [];
@@ -110,7 +111,7 @@ export class CastPlaybackCoordinator {
   }
 
   active(): boolean {
-    return this.link !== null || this.closing || this.broken;
+    return this.link !== null || this.awaitingOutput || this.closing || this.broken;
   }
 
   matches(id: string): boolean {
@@ -136,6 +137,7 @@ export class CastPlaybackCoordinator {
       void old.release();
     }
     this.device = device;
+    this.awaitingOutput = false;
     this.broken = false;
     this.silence = silence;
     const c = new Connection(port);
@@ -369,7 +371,9 @@ export class CastPlaybackCoordinator {
     if (accepted && ms !== undefined) {
       this.position = this.clamp(ms);
       this.rebase(now);
-      this.clearSeek();
+      if (this.seekTarget >= 0) {
+        this.clearSeek();
+      }
     }
     const playing = value.playing;
     const speed = value.speed;
@@ -518,18 +522,19 @@ export class CastPlaybackCoordinator {
 
   private async finish(c: Connection): Promise<void> {
     const gen = this.generation;
+    const seek = this.seekVersion;
     if (!this.live(c, gen) || !c.confirmed || this.seekTarget >= 0) {
       return;
     }
     try {
       const id = await c.port.currentId();
-      if (!this.live(c, gen) || !c.confirmed || id !== c.item?.id) {
+      if (!this.live(c, gen) || seek !== this.seekVersion || !c.confirmed || id !== c.item?.id) {
         return;
       }
       // Reject a late, untagged EOS if the new item is still playing far from its end.
       if (this.duration > 0 && this.position + 3000 < this.duration) {
         const state = await c.port.state();
-        if (!this.live(c, gen) || !c.confirmed || (state.playing === true &&
+        if (!this.live(c, gen) || seek !== this.seekVersion || !c.confirmed || (state.playing === true &&
           (state.position ?? this.position) + 3000 < this.duration)) {
           return;
         }
@@ -617,6 +622,21 @@ export class CastPlaybackCoordinator {
     pending.forEach((resolve: (ok: boolean) => void) => resolve(ok));
   }
 
+  // The system has already selected another remote output. Releasing the
+  // obsolete port is not confirmation that audio is back on this phone.
+  retire(): void {
+    const c = this.link;
+    if (c === null) {
+      return;
+    }
+    this.link = null;
+    this.awaitingOutput = true;
+    if (!this.closing) {
+      this.invalidate();
+    }
+    this.releasing = c.release();
+  }
+
   disconnected(): void {
     if (!this.active()) {
       return;
@@ -626,6 +646,7 @@ export class CastPlaybackCoordinator {
     const resume = this.closing && this.stopRequested && this.wanted && !this.broken && this.host.valid(this.selection);
     this.invalidate();
     this.link = null;
+    this.awaitingOutput = false;
     this.closing = false;
     this.broken = false;
     if (c !== null) {
@@ -646,6 +667,7 @@ export class CastPlaybackCoordinator {
     this.disposed = true;
     await this.leave(false);
     await this.releasing;
+    this.awaitingOutput = false;
     const c = this.link;
     this.link = null;
     this.invalidate();

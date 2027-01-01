@@ -6,6 +6,8 @@ export class SystemCastRouteState {
   private outputId: string = '';
   private pendingId: string = '';
   private cancelledId: string = '';
+  private acquiring: boolean = false;
+  private awaitingDisconnect: boolean = false;
   private generation: number = 0;
   private stopping: boolean = false;
 
@@ -26,27 +28,42 @@ export class SystemCastRouteState {
     return !this.pending() && this.outputId !== '' && this.outputId !== this.hostId;
   }
 
+  private cancellingOutput(): boolean {
+    // stopCasting() can settle before the cancelled CONNECTED output is gone.
+    return this.awaitingDisconnect && this.outputId === this.cancelledId && this.pendingId === this.outputId;
+  }
+
+  private duplicateOutput(id: string): boolean {
+    if (id !== this.outputId) {
+      return false;
+    }
+    if (!this.pending()) {
+      return id === this.hostId;
+    }
+    // A delivered port can be reselected, but a superseded acquisition cannot.
+    return id === this.pendingId ? this.acquiring : id !== this.hostId;
+  }
+
   connecting(id: string): boolean {
-    if (this.stopping || id === this.hostId ||
-      ((id === this.outputId || id === this.pendingId) && id !== this.cancelledId)) {
+    if (this.stopping || this.cancellingOutput() || (id !== this.cancelledId &&
+      (id === this.pendingId || this.duplicateOutput(id)))) {
       return false;
     }
     this.generation++;
     if (this.cancelledId === id) {
       this.cancelledId = '';
-      if (id === this.outputId) {
-        this.outputId = this.hostId;
-      }
     }
+    this.acquiring = false;
     this.pendingId = id;
     return true;
   }
 
   acquire(id: string, snapshot: boolean = false): number {
-    if (this.stopping || id === this.cancelledId || id === this.hostId ||
-      (snapshot && this.pending()) || (id === this.outputId && this.pending())) {
+    if (this.stopping || this.cancellingOutput() || id === this.cancelledId ||
+      (snapshot && this.pending()) || this.duplicateOutput(id)) {
       return 0;
     }
+    this.acquiring = true;
     this.outputId = id;
     this.pendingId = id;
     return ++this.generation;
@@ -57,13 +74,14 @@ export class SystemCastRouteState {
       return false;
     }
     // Both connected() and failed() make the host wait for a confirmed disconnect.
+    this.awaitingDisconnect = true;
     this.hostId = this.outputId;
     this.pendingId = '';
     return true;
   }
 
-  /** Only a delivered port (or a host waiting after failed()) needs notification. */
-  disconnect(id: string): boolean {
+  /** Retiring a superseded port is not confirmation that output is local. */
+  disconnect(id: string, retire?: () => void): boolean {
     if (id === this.pendingId) {
       this.pendingId = '';
       if (!this.stopping) {
@@ -74,11 +92,13 @@ export class SystemCastRouteState {
     if (lostOutput) {
       this.outputId = '';
     }
-    // Losing the new CONNECTED output also invalidates the previous host port.
-    // Losing only a CONNECTING candidate does not.
-    const notify = this.hostId !== '' && (id === this.hostId || lostOutput);
+    const notify = lostOutput && this.awaitingDisconnect;
     if (notify) {
+      this.awaitingDisconnect = false;
       this.hostId = '';
+    } else if (id === this.hostId && this.outputId !== '') {
+      this.hostId = '';
+      retire?.();
     }
     if (!this.active()) {
       this.stopping = false;

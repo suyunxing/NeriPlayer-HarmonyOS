@@ -43,6 +43,8 @@ class Port implements CastPort {
   starts: number = 0;
   releases: number = 0;
   stale: boolean = false;
+  idGate: Gate | null = null;
+  stateGate: Gate | null = null;
   listen(events: CastEvents): void { this.events = events; }
   async prepare(item: CastItem): Promise<void> {
     this.item = item;
@@ -58,8 +60,22 @@ class Port implements CastPort {
       await this.starting.wait;
     }
   }
-  async state(): Promise<CastState> { return {}; }
-  async currentId(): Promise<string> { return this.stale ? 'old' : (this.item?.id ?? ''); }
+  async state(): Promise<CastState> {
+    const gate = this.stateGate;
+    if (gate !== null) {
+      this.stateGate = null;
+      await gate.wait;
+    }
+    return {};
+  }
+  async currentId(): Promise<string> {
+    const gate = this.idGate;
+    if (gate !== null) {
+      this.idGate = null;
+      await gate.wait;
+    }
+    return this.stale ? 'old' : (this.item?.id ?? '');
+  }
   async command(name: string, value?: number): Promise<void> {
     this.calls.push(value === undefined ? name : `${name}:${value}`);
   }
@@ -339,6 +355,79 @@ export default function castPlaybackTest(): void {
       expect(r.port.calls.length).assertEqual(2);
       expect(r.localStarts).assertEqual(0);
       r.cast.disconnected();
+    });
+    it('seekWhileCheckingEndIdPreservesNewSeek', 0, async () => {
+      const r = new Rig();
+      await r.start();
+      r.port.events?.commands(true, false);
+      r.port.events?.state({ position: 89000 });
+      await drain();
+      const gate = new Gate();
+      r.port.idGate = gate;
+      r.port.events?.ended();
+      await drain();
+      expect(r.port.idGate === null).assertTrue();
+      await r.cast.seek(1000);
+      gate.open();
+      await drain();
+      expect(r.ends).assertEqual(0);
+      r.port.events?.seekDone(1000);
+      await drain();
+      expect(r.confirmed).assertEqual(1000);
+      r.cast.disconnected();
+    });
+    it('acknowledgedSeekInvalidatesOldEndStateQuery', 0, async () => {
+      const r = new Rig();
+      await r.start();
+      r.port.events?.commands(true, false);
+      const gate = new Gate();
+      r.port.stateGate = gate;
+      r.port.events?.ended();
+      await drain();
+      expect(r.port.stateGate === null).assertTrue();
+      await r.cast.seek(1500);
+      r.port.events?.seekDone(1500);
+      await drain();
+      expect(r.confirmed).assertEqual(1500);
+      gate.open();
+      await drain();
+      expect(r.ends).assertEqual(0);
+      r.cast.disconnected();
+    });
+    it('ordinaryPositionReportDoesNotCancelRealEnd', 0, async () => {
+      const r = new Rig();
+      await r.start();
+      const gate = new Gate();
+      r.port.idGate = gate;
+      r.port.events?.ended();
+      r.port.events?.state({ position: 90000 });
+      await drain();
+      gate.open();
+      await drain();
+      expect(r.ends).assertEqual(1);
+      r.cast.disconnected();
+    });
+    it('oldPortRetirementIsNotConfirmationOfReturn', 0, async () => {
+      const r = new Rig();
+      await r.start();
+      let settled = false;
+      const done = r.cast.leave(true).then((ok: boolean): boolean => {
+        settled = true;
+        return ok;
+      });
+      await drain();
+      r.cast.retire();
+      r.cast.retire();
+      await drain();
+      expect(r.port.releases).assertEqual(1);
+      expect(r.lease.closes).assertEqual(1);
+      expect(r.cast.active()).assertTrue();
+      expect(r.localStarts).assertEqual(0);
+      expect(settled).assertFalse();
+      r.cast.disconnected();
+      expect(await done).assertTrue();
+      expect(r.localStarts).assertEqual(1);
+      expect(r.progress).assertEqual(8800);
     });
     it('endRequiresConfirmedPlayAndAdvancesShuffleOnce', 0, async () => {
       const r = new Rig();

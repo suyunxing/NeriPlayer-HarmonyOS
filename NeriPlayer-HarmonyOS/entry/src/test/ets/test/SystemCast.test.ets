@@ -36,12 +36,53 @@ export default function systemCastTest(): void {
       expect(route.acquire('B', true)).assertEqual(0);
       const b = route.acquire('B');
       expect(route.acquire('B')).assertEqual(0);
-      expect(route.disconnect('A')).assertTrue();
+      let retired = 0;
+      const retire = (): void => { retired++; };
+      expect(route.disconnect('A', retire)).assertFalse();
+      expect(route.disconnect('A', retire)).assertFalse();
+      expect(retired).assertEqual(1);
       expect(route.pending()).assertTrue();
       expect(route.settle(b)).assertTrue();
       expect(route.disconnect('A')).assertFalse();
       expect(route.acquire('B', true)).assertEqual(0);
       expect(route.disconnect('B')).assertTrue();
+    });
+
+    it('returnConnectingInvalidatesReplacementBeforeControllerFailure', 0, () => {
+      const route = new SystemCastRouteState();
+      route.settle(route.acquire('A'));
+      const b = route.acquire('B');
+      expect(route.connecting('A')).assertTrue();
+      expect(route.settle(b)).assertFalse(); // failed() must not stop the new route
+      expect(route.acquire('B', true)).assertEqual(0);
+      const a = route.acquire('A');
+      expect(route.disconnect('B')).assertFalse();
+      expect(route.settle(a)).assertTrue();
+      expect(route.connecting('A')).assertFalse();
+      expect(route.acquire('A')).assertEqual(0);
+    });
+
+    it('directReturnConnectedRejectsLateReplacementSuccess', 0, () => {
+      const route = new SystemCastRouteState();
+      route.settle(route.acquire('A'));
+      const b = route.acquire('B');
+      const a = route.acquire('A');
+      expect(route.settle(b)).assertFalse();
+      expect(route.acquire('A')).assertEqual(0);
+      expect(route.settle(a)).assertTrue();
+      expect(route.disconnect('B')).assertFalse();
+      expect(route.disconnect('A')).assertTrue();
+    });
+
+    it('returnToCurrentHostSupersedesConnectingCandidateOnlyOnce', 0, () => {
+      const route = new SystemCastRouteState();
+      route.settle(route.acquire('A'));
+      route.connecting('B');
+      expect(route.connecting('A')).assertTrue();
+      const a = route.acquire('A');
+      expect(route.acquire('A')).assertEqual(0);
+      expect(route.settle(a)).assertTrue();
+      expect(route.pending()).assertFalse();
     });
 
     it('candidateLossKeepsHostButConfirmedReplacementSupersedesIt', 0, () => {
@@ -83,6 +124,85 @@ export default function systemCastTest(): void {
       expect(route.settle(route.acquire('C'))).assertTrue();
       expect(route.finishStop(stop)).assertFalse();
       expect(route.disconnect('C')).assertTrue();
+    });
+
+    it('stopRetiresOldPortButOnlyReplacementLossConfirmsReturn', 0, () => {
+      const route = new SystemCastRouteState();
+      route.settle(route.acquire('A'));
+      const b = route.acquire('B');
+      const stop = route.stop();
+      let retired = 0;
+      const retire = (): void => { retired++; };
+      expect(route.disconnect('A', retire)).assertFalse();
+      expect(route.tracks('A')).assertFalse();
+      expect(route.stoppingAt(stop)).assertTrue();
+      expect(route.pending()).assertTrue();
+      expect(route.settle(b)).assertFalse();
+      expect(route.disconnect('B', retire)).assertTrue();
+      expect(retired).assertEqual(1);
+      expect(route.finishStop(stop)).assertFalse();
+      expect(route.local()).assertFalse();
+      expect(route.active()).assertFalse();
+    });
+
+    it('stopReplacementFirstConfirmsOnceWithoutSeparateRetirement', 0, () => {
+      const route = new SystemCastRouteState();
+      route.settle(route.acquire('A'));
+      const b = route.acquire('B');
+      route.stop();
+      let retired = 0;
+      const retire = (): void => { retired++; };
+      expect(route.disconnect('B', retire)).assertTrue();
+      expect(route.disconnect('A', retire)).assertFalse();
+      expect(retired).assertEqual(0);
+      expect(route.settle(b)).assertFalse();
+      expect(route.local()).assertFalse();
+    });
+
+    it('stopPromiseFirstKeepsConfirmationThroughRetirementAndSnapshots', 0, () => {
+      const route = new SystemCastRouteState();
+      route.settle(route.acquire('A'));
+      const b = route.acquire('B');
+      expect(route.finishStop(route.stop())).assertTrue();
+      expect(route.connecting('A')).assertFalse();
+      expect(route.acquire('A')).assertEqual(0);
+      expect(route.disconnect('A')).assertFalse();
+      expect(route.acquire('A')).assertEqual(0);
+      expect(route.active()).assertTrue();
+      expect(route.acquire('B', true)).assertEqual(0);
+      expect(route.acquire('A', true)).assertEqual(0);
+      expect(route.settle(b)).assertFalse();
+      expect(route.local()).assertTrue();
+      expect(route.local()).assertFalse();
+      expect(route.disconnect('B')).assertFalse();
+      expect(route.acquire('B', true)).assertEqual(0);
+      expect(route.connecting('B')).assertTrue();
+      expect(route.acquire('B', true)).assertEqual(0);
+      expect(route.settle(route.acquire('B'))).assertTrue();
+    });
+
+    it('cancelledFirstAcquisitionNeedsFreshConnectingBeforeRetry', 0, () => {
+      const route = new SystemCastRouteState();
+      const first = route.acquire('B');
+      expect(route.finishStop(route.stop())).assertTrue();
+      expect(route.acquire('B', true)).assertEqual(0);
+      expect(route.connecting('B')).assertTrue();
+      const retry = route.acquire('B');
+      expect(route.settle(first)).assertFalse();
+      expect(route.settle(retry)).assertTrue();
+      expect(route.disconnect('B')).assertTrue();
+    });
+
+    it('cancelledCandidateCannotConfirmWhileDeliveredOutputRemains', 0, () => {
+      const route = new SystemCastRouteState();
+      route.settle(route.acquire('A'));
+      route.connecting('B');
+      expect(route.finishStop(route.stop())).assertTrue();
+      expect(route.disconnect('B')).assertFalse();
+      expect(route.tracks('A')).assertTrue();
+      expect(route.acquire('B', true)).assertEqual(0);
+      expect(route.local()).assertTrue();
+      expect(route.disconnect('A')).assertFalse();
     });
 
     it('failedAcquisitionStillAllowsHostStopAndDisconnectConfirmation', 0, () => {

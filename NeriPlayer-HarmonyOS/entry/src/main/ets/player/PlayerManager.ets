@@ -467,12 +467,15 @@ export class PlayerManager {
           PlayerManager.localSilence = PlayerManager.silenceLocal();
         }
         if (cast.attach(device, port, PlayerManager.localSilence)) {
-          if (PlayerManager.progressTrackToken !== PlayerManager.trackSelectionToken) {
+          const changed = PlayerManager.progressTrackToken !== PlayerManager.trackSelectionToken;
+          const offset = switching ? PlayerManager.castConfirmedMs : PlayerManager.positionMs;
+          if (changed) {
             PlayerManager.beginTrackTransition(song, 0);
           }
-          void PlayerManager.castSong(song, switching ? PlayerManager.castConfirmedMs : PlayerManager.positionMs);
+          void PlayerManager.castSong(song, changed ? 0 : offset);
         }
       },
+      retire: (): void => cast.retire(),
       disconnected: (): void => {
         cast.disconnected();
         if (active() && !cast.active()) {
@@ -568,18 +571,21 @@ export class PlayerManager {
       PlayerManager.durationMs = duration;
       PlayerManager.publishDuration();
     }
-    if (PlayerManager.castRate !== rate) {
+    const rateChanged = PlayerManager.castRate !== rate;
+    if (rateChanged) {
       PlayerManager.castRate = rate;
       AppStorage.setOrCreate(PlaybackConstants.KEY_SPEED, rate);
     }
     PlayerManager.publishPosition();
     if (confirmed) {
       PlayerManager.castConfirmedMs = ms;
-      PlayerManager.publishSessionPlaybackState();
       if (Date.now() - PlayerManager.lastProgressPersistMs > 15000) {
         PlayerManager.lastProgressPersistMs = Date.now();
         PlayerManager.schedulePersist(250);
       }
+    }
+    if (confirmed || rateChanged) {
+      PlayerManager.publishSessionPlaybackState();
     }
   }
 
@@ -1419,13 +1425,15 @@ export class PlayerManager {
     const target = PlayerManager.engine.next(force);
     if (target < 0) {
       PlayerManager.shuffleSmartOrigin = false;
+      const selection = PlayerManager.trackSelectionToken;
+      const generation = PlayerManager.loadGeneration;
       if (!auto) {
         await PlayerManager.pause(source);
+        if (selection !== PlayerManager.trackSelectionToken || generation !== PlayerManager.loadGeneration) {
+          return;
+        }
       }
-      PlayerManager.stopContinuousTask();
-      PlayerManager.playWhenReady = false;
-      await PlayerManager.cancelCast();
-      PlayerManager.publishStatus(PlaybackStatus.COMPLETED);
+      await PlayerManager.finishPlayback();
       return;
     }
     PlayerManager.trackSelectionToken += 1;
@@ -2674,6 +2682,19 @@ export class PlayerManager {
     }
   }
 
+  private static async finishPlayback(): Promise<void> {
+    const selection = PlayerManager.trackSelectionToken;
+    const generation = PlayerManager.loadGeneration;
+    PlayerManager.playWhenReady = false;
+    await PlayerManager.cancelCast();
+    if (selection !== PlayerManager.trackSelectionToken || generation !== PlayerManager.loadGeneration) {
+      return;
+    }
+    PlayerManager.stopContinuousTask();
+    PlayerManager.publishStatus(PlaybackStatus.COMPLETED);
+    PlayerManager.persistNow();
+  }
+
   private static async handleCompletion(): Promise<void> {
     if (PlayerManager.isSmartShuffleActive() &&
       PlayerManager.startedTrackToken === PlayerManager.trackSelectionToken) {
@@ -2690,11 +2711,7 @@ export class PlayerManager {
       AvPlaylistBridge.abandon();
       PlayerManager.sleepTimer.cancel();
       PlayerManager.publishSleepState();
-      await PlayerManager.cancelCast();
-      PlayerManager.publishStatus(PlaybackStatus.COMPLETED);
-      PlayerManager.playWhenReady = false;
-      PlayerManager.stopContinuousTask();
-      PlayerManager.persistNow();
+      await PlayerManager.finishPlayback();
       return;
     }
     // Natural track end is a local playback fact the session must forward
@@ -2755,10 +2772,7 @@ export class PlayerManager {
       return;
     }
     AvPlaylistBridge.abandon();
-    PlayerManager.playWhenReady = false;
-    await PlayerManager.cancelCast();
-    PlayerManager.stopContinuousTask();
-    PlayerManager.publishStatus(PlaybackStatus.COMPLETED);
+    await PlayerManager.finishPlayback();
   }
 
   /**
