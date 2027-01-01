@@ -136,6 +136,8 @@ class DelayedPlayer {
     return Promise.resolve();
   }
 
+  setVolume(_gain: number): void {}
+
   play(): Promise<void> {
     this.plays++;
     this.state = 'playing';
@@ -143,11 +145,12 @@ class DelayedPlayer {
   }
 }
 
-async function playDuringHandoff(thenPause: boolean, switchTrack: boolean): Promise<number> {
+async function playDuringHandoff(thenPause: boolean, switchTrack: boolean, late: boolean = false): Promise<number> {
   const mocks = new MockKit();
   const engine = new DelayedPlayer();
   try {
     mocks.mockProperty(PlayerManager, 'player', engine);
+    mocks.mockProperty(PlayerManager, 'annualPlayAfterPause', null);
     mocks.mockProperty(PlayerManager, 'status', PlaybackStatus.PLAYING);
     mocks.mockProperty(PlayerManager, 'playWhenReady', true);
     mocks.mockProperty(PlayerManager, 'pauseGeneration', 0);
@@ -166,6 +169,9 @@ async function playDuringHandoff(thenPause: boolean, switchTrack: boolean): Prom
     const pending = PlayerManager.annualTransport(() => new FakeClip()).pause();
     await PlayerManager.play();
     expect(engine.plays).assertEqual(0);
+    if (late) {
+      expect(await pending).assertFalse();
+    }
     if (thenPause) {
       await PlayerManager.pause();
     }
@@ -188,6 +194,11 @@ export default function annualSoundtrackTest(): void {
       expect(await playDuringHandoff(false, false)).assertEqual(1);
       expect(await playDuringHandoff(true, false)).assertEqual(0);
       expect(await playDuringHandoff(false, true)).assertEqual(0);
+    });
+
+    it('explicitPlayStillWinsWhenTheEnginePausesAfterThePreviewDeadline', 0, async () => {
+      expect(await playDuringHandoff(false, false, true)).assertEqual(1);
+      expect(await playDuringHandoff(true, false, true)).assertEqual(0);
     });
 
     it('metadataPublishKeepsPreviewAndRestoresButQueueEditsRevokeIt', 0, async () => {

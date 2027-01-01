@@ -687,6 +687,8 @@ export class PlayerManager {
   // Separate from the loader's state waiter: an annual handoff must never
   // replace a pending initialized/prepared wait or emit a room command.
   private static annualPauseResult: ((paused: boolean) => void) | null = null;
+  // The preview deadline only expires its lease, not an intervening user PLAY.
+  private static annualPlayAfterPause: (() => void) | null = null;
 
   static annualTransport(factory: () => AnnualClip): AnnualTransport {
     const transport: AnnualTransport = {
@@ -722,6 +724,7 @@ export class PlayerManager {
     if (player === null || PlayerManager.annualPauseResult !== null) {
       return Promise.resolve(false);
     }
+    PlayerManager.annualPlayAfterPause = null;
     const generation = ++PlayerManager.pauseGeneration;
     const selection = PlayerManager.trackSelectionToken;
     const load = PlayerManager.loadGeneration;
@@ -740,19 +743,17 @@ export class PlayerManager {
           PlayerManager.playWhenReady = true;
           PlayerManager.volumeFader.snapTo(PlayerManager.getTargetVolume());
         }
-        const confirmed = paused && current && player.state === 'paused';
-        // We cleared playWhenReady before pause(). Only a newer play intent can set it again.
-        // The original PLAY was already emitted, so resume the engine without replaying the command.
-        if (confirmed && PlayerManager.playWhenReady && PlayerManager.canReplayAnnual()) {
-          PlayerManager.volumeFader.snapTo(PlayerManager.getTargetVolume());
-          PlayerManager.resumeIfPrepared(selection, false);
-        }
-        resolve(confirmed);
+        resolve(paused && current && player.state === 'paused');
       };
       const timeout = setTimeout(() => finish(false), 2000);
       PlayerManager.annualPauseResult = finish;
       try {
-        player.pause().catch(() => finish(false));
+        player.pause().catch(() => {
+          if (generation === PlayerManager.pauseGeneration) {
+            PlayerManager.annualPlayAfterPause = null;
+          }
+          finish(false);
+        });
       } catch (_) {
         finish(false);
       }
@@ -968,6 +969,22 @@ export class PlayerManager {
     command.positionMs = Math.max(0, PlayerManager.positionMs);
     PlayerManager.emitPlaybackCommand(command);
     const player = PlayerManager.player;
+    if (player !== null && PlayerManager.annualPauseResult !== null &&
+      PlayerManager.status === PlaybackStatus.PLAYING && PlayerManager.progressTrackToken === PlayerManager.trackSelectionToken) {
+      const selection = PlayerManager.trackSelectionToken;
+      const load = PlayerManager.loadGeneration;
+      const pause = PlayerManager.pauseGeneration;
+      PlayerManager.annualPlayAfterPause = (): void => {
+        if (pause === PlayerManager.pauseGeneration && load === PlayerManager.loadGeneration &&
+          selection === PlayerManager.trackSelectionToken && player === PlayerManager.player &&
+          PlayerManager.playWhenReady && PlayerManager.canReplayAnnual() && player.state === 'paused') {
+          PlayerManager.volumeFader.snapTo(PlayerManager.getTargetVolume());
+          // The PLAY command has already been emitted; only the engine needs resuming.
+          PlayerManager.resumeIfPrepared(selection, false);
+        }
+      };
+      return;
+    }
     if (player !== null && PlayerManager.progressTrackToken === PlayerManager.trackSelectionToken &&
       (PlayerManager.status === PlaybackStatus.PAUSED || PlayerManager.volumeFader.isFadingOut())) {
       const selection = PlayerManager.trackSelectionToken;
@@ -1036,6 +1053,7 @@ export class PlayerManager {
     source: ListenTogetherPlaybackCommandSource = ListenTogetherPlaybackCommandSource.LOCAL
   ): Promise<void> {
     AnnualSoundtrackCore.interrupt();
+    PlayerManager.annualPlayAfterPause = null;
     // User-facing pause cancels any pending auto-resume intent.
     PlayerManager.resumeOnFocusRegain = false;
     PlayerManager.playWhenReady = false;
@@ -1195,6 +1213,7 @@ export class PlayerManager {
    */
   static async clearQueue(): Promise<void> {
     AnnualSoundtrackCore.interrupt();
+    PlayerManager.annualPlayAfterPause = null;
     PlayerManager.playWhenReady = false;
     PlayerManager.loadGeneration++;
     PlayerManager.pauseGeneration++;
@@ -1846,6 +1865,7 @@ export class PlayerManager {
 
   private static async loadSong(startPositionMs: number = 0, isRetry: boolean = false): Promise<void> {
     AnnualSoundtrackCore.interrupt();
+    PlayerManager.annualPlayAfterPause = null;
     const generation = ++PlayerManager.loadGeneration;
     // Any explicit load invalidates a primed native-playlist entry: the
     // bridge's source was predicted for the previous queue position.
@@ -2297,7 +2317,9 @@ export class PlayerManager {
           BackgroundTaskRunner.start(PlayerManager.context);
         }
         break;
-      case 'paused':
+      case 'paused': {
+        const resume = PlayerManager.annualPlayAfterPause;
+        PlayerManager.annualPlayAfterPause = null;
         PlayerManager.publishStatus(PlaybackStatus.PAUSED);
         // Checkpoint, not a play: resuming the same track continues the
         // session and must not count twice.
@@ -2305,7 +2327,9 @@ export class PlayerManager {
         PlayerManager.schedulePersist(0);
         PlayerManager.stopContinuousTask();
         PlayerManager.annualPauseResult?.(true);
+        resume?.();
         break;
+      }
       case 'completed':
         // The outgoing source may finish during a manual switch. It must not
         // credit or auto-advance the already selected replacement.
@@ -2734,6 +2758,7 @@ export class PlayerManager {
     const player = PlayerManager.player;
     switch (action) {
       case InterruptAction.PAUSE_TRANSIENT:
+        PlayerManager.annualPlayAfterPause = null;
         PlayerManager.resumeOnFocusRegain = true;
         PlayerManager.playWhenReady = false;
         // The system owns this pause (and any ducking ramp); stop our fade
@@ -2744,6 +2769,7 @@ export class PlayerManager {
         PlayerManager.flushPlaybackStatsAsync(false);
         break;
       case InterruptAction.PAUSE_PERMANENT:
+        PlayerManager.annualPlayAfterPause = null;
         PlayerManager.resumeOnFocusRegain = false;
         PlayerManager.playWhenReady = false;
         PlayerManager.volumeFader.cancel();

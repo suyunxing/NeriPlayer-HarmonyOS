@@ -57,6 +57,25 @@ export default function annualDataReviewTest(): void {
       }
     });
 
+    it('firstSameGenerationSyncAfterColdStartDoesNotRestartAnOpenReport', 0, async () => {
+      const root = new StatsRoot();
+      root.clearedAt = 17;
+      const mocks = new MockKit();
+      let notices = 0;
+      try {
+        mocks.mockProperty(AppPreferences, 'getString', async (): Promise<string> => JSON.stringify(root));
+        mocks.mockProperty(AppPreferences, 'putString', async (): Promise<void> => {});
+        mocks.mockProperty(AppPreferences, 'putStringVerified', async (): Promise<boolean> => true);
+        mocks.mockProperty(AppStorage, 'get', (): number => 0);
+        mocks.mockProperty(AppStorage, 'setOrCreate', (): void => { notices++; });
+        await PlaybackStatsRepository.replaceFromSync(root);
+        expect(notices).assertEqual(0);
+      } finally {
+        mocks.clear(AppPreferences);
+        mocks.clear(AppStorage);
+      }
+    });
+
     it('reverifiesBothCopiesAfterCachedPrimaryFlushFailuresAndNotifiesOnlyOnce', 0, async () => {
       const key = 'playback_stats';
       const rows = new Map<string, string>();

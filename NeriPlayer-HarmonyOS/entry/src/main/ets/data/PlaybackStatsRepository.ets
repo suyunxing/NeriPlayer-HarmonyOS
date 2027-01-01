@@ -32,6 +32,7 @@ export type AnnualCapture = (root: StatsRoot, now: Date, force: boolean, previou
 
 export class PlaybackStatsRepository {
   private static captureAnnual: AnnualCapture | null = null;
+  private static pendingAnnualGeneration: number | null = null;
 
   static observeAnnual(capture: AnnualCapture): void {
     PlaybackStatsRepository.captureAnnual = capture;
@@ -234,11 +235,14 @@ export class PlaybackStatsRepository {
           return null;
         }
         const sameGeneration = previous.clearedAt === root.clearedAt;
-        // A failed flush can leave the new generation in the preferences cache. Until the UI
-        // has been notified, retries must still verify both copies before publishing it.
-        const needsNotification = (AppStorage.get<number>('annual.generation') ?? 0) !== root.clearedAt;
+        // AppStorage starts empty on cold launch. Only a real generation change or its
+        // unconfirmed flush needs verification, not an ordinary sync of a previously cleared library.
+        if (!sameGeneration) {
+          PlaybackStatsRepository.pendingAnnualGeneration = root.clearedAt;
+        }
+        const changingGeneration = PlaybackStatsRepository.pendingAnnualGeneration === root.clearedAt;
         const json = JSON.stringify(root);
-        if (sameGeneration && !needsNotification) {
+        if (!changingGeneration) {
           await SchemaStore.save(PlaybackStatsRepository.KEY, json, (value: string) => value);
         } else {
           // Rotating the old stats into .bak here would resurrect cleared reports on recovery.
@@ -250,8 +254,11 @@ export class PlaybackStatsRepository {
         }
         const capture = PlaybackStatsRepository.captureAnnual;
         const next = capture === null ? null : capture(root, new Date(), true, sameGeneration ? previous : null);
-        if (needsNotification) {
-          AppStorage.setOrCreate('annual.generation', root.clearedAt);
+        if (changingGeneration) {
+          if (AppStorage.get<number>('annual.generation') !== root.clearedAt) {
+            AppStorage.setOrCreate('annual.generation', root.clearedAt);
+          }
+          PlaybackStatsRepository.pendingAnnualGeneration = null;
         }
         return next;
       });
