@@ -32,6 +32,7 @@ export class Router {
   static readonly RECENT: string = 'recent';
   static readonly DOWNLOADS: string = 'downloads';
   static readonly STATS: string = 'stats';
+  static readonly ANNUAL: string = 'annual_report';
   static readonly DEBUG: string = 'debug';
   static readonly SETTINGS_DETAIL: string = 'settings_detail';
   static readonly LISTEN_TOGETHER: string = 'listen_together';
@@ -79,12 +80,15 @@ export class Router {
    */
   private static publishDepth(): void {
     const stack = Router.pathStack;
+    const names = stack?.getAllPathName() ?? [];
+    AppStorage.setOrCreate('ui.annualVisible', names.length > 0 && names[names.length - 1] === Router.ANNUAL);
     AppStorage.setOrCreate(Router.KEY_SUB_PAGE_DEPTH, stack === null ? 0 : stack.size());
   }
 
   static detach(): void {
     Router.pathStack = null;
     Router.uiContext = null;
+    Router.publishDepth();
   }
 
   static push(name: string, param: string = ''): void {

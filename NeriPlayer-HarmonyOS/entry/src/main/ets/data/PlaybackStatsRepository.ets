@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0
 
 import { SchemaStore } from './schema/SchemaStore';
+import { AppPreferences } from './AppPreferences';
 import { util } from '@kit.ArkTS';
 import { KeyedMutex } from '../util/KeyedMutex';
 import { SyncDeletionStore } from '../sync/SyncDeletionStore';
@@ -25,7 +26,30 @@ export class TrackStats {
 export class DailyTrackStats extends TrackStats {
 }
 
+// Capture is synchronous under WRITE_LOCK. The returned job must run after release.
+export type AnnualJob = () => Promise<void>;
+export type AnnualCapture = (root: StatsRoot, now: Date, force: boolean, previous: StatsRoot | null) => AnnualJob | null;
+
 export class PlaybackStatsRepository {
+  private static captureAnnual: AnnualCapture | null = null;
+  private static pendingAnnualGeneration: number | null = null;
+
+  static observeAnnual(capture: AnnualCapture): void {
+    PlaybackStatsRepository.captureAnnual = capture;
+  }
+
+  static async refreshAnnual(): Promise<void> {
+    const capture = PlaybackStatsRepository.captureAnnual;
+    if (capture === null) {
+      return;
+    }
+    const job: AnnualJob | null = await PlaybackStatsRepository.WRITE_LOCK.run<AnnualJob | null>(PlaybackStatsRepository.KEY,
+      async (): Promise<AnnualJob | null> => capture(await PlaybackStatsRepository.loadStats(), new Date(), true, null));
+    if (job !== null) {
+      return job();
+    }
+  }
+
   private static readonly KEY: string = 'playback_stats';
   // recordPlay is fired from many machine-paced flush points (pause, track
   // change, foreground/background, teardown); two interleaved
@@ -47,11 +71,14 @@ export class PlaybackStatsRepository {
    * inflate playCount (upstream #499 semantics).
    */
   static async recordPlay(songKey: string, listenMs: number, countPlay: boolean = true): Promise<void> {
-    return PlaybackStatsRepository.WRITE_LOCK.run(PlaybackStatsRepository.KEY,
-      (): Promise<void> => PlaybackStatsRepository.recordPlayLocked(songKey, listenMs, countPlay));
+    const job: AnnualJob | null = await PlaybackStatsRepository.WRITE_LOCK.run<AnnualJob | null>(PlaybackStatsRepository.KEY,
+      (): Promise<AnnualJob | null> => PlaybackStatsRepository.recordPlayLocked(songKey, listenMs, countPlay));
+    if (job !== null) {
+      job();
+    }
   }
 
-  private static async recordPlayLocked(songKey: string, listenMs: number, countPlay: boolean): Promise<void> {
+  private static async recordPlayLocked(songKey: string, listenMs: number, countPlay: boolean): Promise<AnnualJob | null> {
     const all = await PlaybackStatsRepository.loadStats();
     const now = Date.now();
     const today = PlaybackStatsRepository.dayKey(now);
@@ -83,10 +110,13 @@ export class PlaybackStatsRepository {
     daily.lastPlayedAt = now;
     daily.counterShards = PlaybackStatsRepository.recordCounterDelta(
       daily.counterShards, deviceId, all.clearedAt, listenMs, playDelta, now);
+    const capture = PlaybackStatsRepository.captureAnnual;
+    const job = capture === null ? null : capture(all, new Date(now), false, null);
     all.daily = PlaybackStatsRepository.trimDailyBuckets(all.daily);
     const json = JSON.stringify(all);
     await SchemaStore.save(PlaybackStatsRepository.KEY, json, (value: string) => value);
     AutoSyncScheduler.scheduleMutationSync();
+    return job;
   }
 
   static async getPlayCount(songKey: string): Promise<number> {
@@ -114,9 +144,7 @@ export class PlaybackStatsRepository {
   }
 
   static async clear(): Promise<void> {
-    const root = new StatsRoot();
-    root.clearedAt = Date.now();
-    await PlaybackStatsRepository.replaceFromSync(root);
+    await PlaybackStatsRepository.replaceLockedSnapshot(null);
   }
 
   static async snapshot(): Promise<StatsRoot> {
@@ -192,14 +220,51 @@ export class PlaybackStatsRepository {
   }
 
   static async replaceFromSync(root: StatsRoot): Promise<void> {
-    // Same lock as recordPlay: a stats snapshot merged from the remote must
-    // not overwrite (or be overwritten by) an in-flight increment, and
-    // clear() goes through here so it inherits the serialization too.
-    return PlaybackStatsRepository.WRITE_LOCK.run(PlaybackStatsRepository.KEY,
-      async (): Promise<void> => {
-        await SchemaStore.save(PlaybackStatsRepository.KEY, JSON.stringify(root),
-          (value: string) => value);
+    await PlaybackStatsRepository.replaceLockedSnapshot(root);
+  }
+
+  private static async replaceLockedSnapshot(incoming: StatsRoot | null): Promise<void> {
+    const job: AnnualJob | null = await PlaybackStatsRepository.WRITE_LOCK.run<AnnualJob | null>(PlaybackStatsRepository.KEY,
+      async (): Promise<AnnualJob | null> => {
+        const previous = await PlaybackStatsRepository.loadStats();
+        const root = incoming ?? new StatsRoot();
+        if (incoming === null) {
+          root.clearedAt = Math.max(Date.now(), previous.clearedAt + 1);
+        } else if (root.clearedAt < previous.clearedAt) {
+          // A merge started before clear() cannot reinstate the old generation.
+          return null;
+        }
+        const sameGeneration = previous.clearedAt === root.clearedAt;
+        // AppStorage starts empty on cold launch. Only a real generation change or its
+        // unconfirmed flush needs verification, not an ordinary sync of a previously cleared library.
+        if (!sameGeneration) {
+          PlaybackStatsRepository.pendingAnnualGeneration = root.clearedAt;
+        }
+        const changingGeneration = PlaybackStatsRepository.pendingAnnualGeneration === root.clearedAt;
+        const json = JSON.stringify(root);
+        if (!changingGeneration) {
+          await SchemaStore.save(PlaybackStatsRepository.KEY, json, (value: string) => value);
+        } else {
+          // Rotating the old stats into .bak here would resurrect cleared reports on recovery.
+          for (const key of [`${PlaybackStatsRepository.KEY}.bak`, PlaybackStatsRepository.KEY]) {
+            if (!await AppPreferences.putStringVerified(key, json) || await AppPreferences.getString(key, '') !== json) {
+              throw new Error('Playback stats generation change could not be verified');
+            }
+          }
+        }
+        const capture = PlaybackStatsRepository.captureAnnual;
+        const next = capture === null ? null : capture(root, new Date(), true, sameGeneration ? previous : null);
+        if (changingGeneration) {
+          if (AppStorage.get<number>('annual.generation') !== root.clearedAt) {
+            AppStorage.setOrCreate('annual.generation', root.clearedAt);
+          }
+          PlaybackStatsRepository.pendingAnnualGeneration = null;
+        }
+        return next;
       });
+    if (job !== null) {
+      return job();
+    }
   }
 
   static parseJson(json: string): StatsRoot | null {
@@ -221,9 +286,15 @@ export class PlaybackStatsRepository {
     const daily = parsed['daily'] as Record<string, Record<string, Object>> | undefined;
     if (daily !== undefined) {
       for (const day of Object.keys(daily)) {
+        if (daily[day] === null || typeof daily[day] !== 'object' || Array.isArray(daily[day])) {
+          continue;
+        }
         root.daily[day] = {};
         for (const key of Object.keys(daily[day])) {
           const raw = daily[day][key];
+          if (raw === null || (typeof raw !== 'number' && typeof raw !== 'object')) {
+            continue;
+          }
           const stats = new DailyTrackStats();
           if (typeof raw === 'number') {
             stats.listenMs = raw;

@@ -638,6 +638,12 @@ export struct LibraryPage {
         onTap: () => Router.push(Router.STATS)
       })
       SettingRow({
+        title: '年度听歌报告',
+        subtitle: '这一年，听见你',
+        icon: '🎵',
+        onTap: () => Router.push(Router.ANNUAL)
+      })
+      SettingRow({
         title: '一起听',
         subtitle: '创建或加入房间，与好友同步播放',
         icon: '👥',

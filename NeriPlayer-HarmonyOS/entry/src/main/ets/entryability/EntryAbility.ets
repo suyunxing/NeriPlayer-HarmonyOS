@@ -5,6 +5,8 @@ import { window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { SettingsRepository } from '../data/SettingsRepository';
 import { PlayerManager } from '../player/PlayerManager';
+import { AnnualCoordinator } from '../data/annual/AnnualCoordinator';
+import { AnnualSoundtrackSession } from '../player/annual/AnnualSoundtrackSession';
 import { AVSessionManager } from '../player/AVSessionManager';
 import { DownloadEngine } from '../download/DownloadEngine';
 import { NeteaseCookieRepository } from '../data/auth/NeteaseCookieRepository';
@@ -30,6 +32,8 @@ const TAG: string = 'EntryAbility';
 const DOMAIN: number = 0x4E50;
 
 export default class EntryAbility extends UIAbility {
+  private annualYear: number = 0;
+
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(DOMAIN, TAG, 'Ability onCreate');
     SettingsRepository.initialize(this.context);
@@ -83,6 +87,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    AnnualSoundtrackSession.interrupt();
     PlayerManager.flushPlaybackStatsAsync();
     PlayerManager.persistNow();
     PlayerManager.shutdown().catch(() => hilog.warn(DOMAIN, TAG, 'Playback shutdown failed'));
@@ -110,6 +115,8 @@ export default class EntryAbility extends UIAbility {
       .then(() => NeteaseCookieRepository.init())
       .then(() => BiliCookieRepository.init())
       .then(() => {
+        this.annualYear = new Date().getFullYear();
+        AnnualCoordinator.start();
         windowStage.loadContent('pages/Index', (error) => {
           if (error.code) {
             hilog.error(DOMAIN, TAG, 'Failed to load content: %{public}s', JSON.stringify(error));
@@ -130,6 +137,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageDestroy(): void {
+    AnnualSoundtrackSession.interrupt();
     WindowMetrics.stop();
     PlayerManager.flushPlaybackStatsAsync();
   }
@@ -137,6 +145,11 @@ export default class EntryAbility extends UIAbility {
   onForeground(): void {
     AVSessionManager.refreshCast();
     AppStorage.setOrCreate('app_foreground', true);
+    const year = new Date().getFullYear();
+    if (this.annualYear > 0 && this.annualYear !== year) {
+      this.annualYear = year;
+      AnnualCoordinator.refresh().catch(() => hilog.warn(DOMAIN, TAG, 'Annual refresh deferred'));
+    }
     // 上游 #359：回前台恢复一起听会话——断线/卡死 CONNECTING 重连，或在连
     // 状态经 ping 探测 + 状态刷新复核（5s 无响应强制重建）。
     ListenTogetherSessionManager.getInstance().onApplicationForegrounded();
@@ -144,6 +157,7 @@ export default class EntryAbility extends UIAbility {
 
   onBackground(): void {
     AppStorage.setOrCreate('app_foreground', false);
+    AnnualSoundtrackSession.interrupt();
     PlayerManager.flushPlaybackStatsAsync();
     PlayerManager.persistNow();
     ListenTogetherSessionManager.getInstance().onApplicationBackgrounded();

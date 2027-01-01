@@ -1,3 +1,10 @@
+import annualMotionTest from './ets/test/AnnualMotion.test';
+import annualPaletteTest from './ets/test/AnnualPalette.test';
+import annualDataReviewTest from './ets/test/AnnualDataReview.test';
+import annualInsightsTest from './ets/test/AnnualInsights.test';
+import annualSoundtrackTest from './ets/test/AnnualSoundtrack.test';
+import annualArchiveTest from './ets/test/AnnualArchive.test';
+import annualReportTest from './ets/test/AnnualReport.test';
 import castPlaybackTest from './ets/test/CastPlayback.test';
 import castSourceTest from './ets/test/CastSource.test';
 import systemCastTest from './ets/test/SystemCast.test';
@@ -140,6 +147,13 @@ import queueEnginePlannedTest from './ets/test/QueueEnginePlanned.test';
 import shufflePersistenceTest from './ets/test/ShufflePersistence.test';
 
 export default function testsuite(): void {
+  annualReportTest();
+  annualDataReviewTest();
+  annualInsightsTest();
+  annualMotionTest();
+  annualPaletteTest();
+  annualSoundtrackTest();
+  annualArchiveTest();
   castPlaybackTest();
   castSourceTest();
   systemCastTest();

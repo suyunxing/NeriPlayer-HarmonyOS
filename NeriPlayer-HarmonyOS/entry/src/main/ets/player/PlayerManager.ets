@@ -2,6 +2,7 @@
 // Ported from the Android upstream project NeriPlayer (github.com/cwuom/NeriPlayer).
 
 import { media } from '@kit.MediaKit';
+import { AnnualSoundtrackCore, AnnualTransport, AnnualClip } from './annual/AnnualSoundtrackCore';
 import { audio } from '@kit.AudioKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
@@ -12,9 +13,7 @@ import { QueueState } from '../model/QueueState';
 import { MusicPlatform } from '../model/MusicPlatform';
 import { stableKeyOf } from '../model/SongIdentity';
 import { StreamResolver } from '../network/StreamResolver';
-import { streamHeadersFor } from '../network/StreamHeaders';
-import { BiliCookieRepository } from '../data/auth/BiliCookieRepository';
-import { buildBiliCookieHeader } from '../data/auth/BiliAuth';
+import { playbackHeaders } from './annual/PlaybackSource';
 import { DownloadEngine } from '../download/DownloadEngine';
 import { DownloadStorage } from '../download/DownloadStorage';
 import { HistoryRepository } from '../data/HistoryRepository';
@@ -97,6 +96,12 @@ const DURATION_RECONCILE_TOLERANCE_MS = 300;
 
 export interface PlayerListener {
   onSnapshotChanged(): void;
+}
+
+interface AnnualEnginePause {
+  current: () => boolean;
+  playRequested: boolean;
+  restoreRevision: number;
 }
 
 /**
@@ -386,6 +391,9 @@ export class PlayerManager {
   }
 
   private static castPhase(name: string, device: string, progress: number): void {
+    if (name === 'connecting') {
+      AnnualSoundtrackCore.interrupt();
+    }
     AppStorage.setOrCreate(PlaybackConstants.CAST_DEVICE, device);
     AppStorage.setOrCreate(PlaybackConstants.CAST_PROGRESS, progress);
     AppStorage.setOrCreate(PlaybackConstants.CAST_PHASE, name);
@@ -505,8 +513,12 @@ export class PlayerManager {
   }
 
   private static async silenceLocal(): Promise<void> {
+    // A restored route can attach without a preceding connecting event.
+    AnnualSoundtrackCore.interrupt();
     PlayerManager.loadGeneration++;
     PlayerManager.pauseGeneration++;
+    PlayerManager.annualEnginePause = null;
+    PlayerManager.annualPauseResult?.(false);
     PlayerManager.resumeOnFocusRegain = false;
     PlayerManager.volumeFader.cancel();
     AvPlaylistBridge.abandon();
@@ -738,6 +750,9 @@ export class PlayerManager {
       PlayerManager.clearListenTogetherAudioRouteMute('session_end');
     }
     PlayerManager.listenTogetherDelegate = delegate;
+    if (PlayerManager.isListenTogetherActive()) {
+      AnnualSoundtrackCore.interrupt();
+    }
   }
 
   /** Upstream `emitPlaybackCommand`: only user-initiated commands are published. */
@@ -775,6 +790,7 @@ export class PlayerManager {
   }
 
   static markListenTogetherSafetyPausePendingResume(): void {
+    AnnualSoundtrackCore.interrupt();
     PlayerManager.safetyPausePendingResume = true;
     PlayerManager.safetyResumeInFlight = false;
   }
@@ -1025,7 +1041,8 @@ export class PlayerManager {
         PlayerManager.queue[index] = song;
       }
     }
-    PlayerManager.publishQueue();
+    // Updating display fields does not transfer playback authority.
+    PlayerManager.publishQueueSnapshot();
     const current = PlayerManager.getCurrentSong();
     if (current !== null && stableKeyOf(current) === key) {
       PlayerManager.publishCurrentSong(song);
@@ -1054,6 +1071,109 @@ export class PlayerManager {
   // --------------------------------------------------------------------------
   // Enhanced (taste-weighted) shuffle
   // --------------------------------------------------------------------------
+
+  static canReplayAnnual(): boolean {
+    return !PlayerManager.isCasting() && AppStorage.get<string>(PlaybackConstants.CAST_PHASE) !== 'connecting' &&
+      PlayerManager.canResumeLocalAfterAnnual();
+  }
+
+  private static canResumeLocalAfterAnnual(): boolean {
+    return !PlayerManager.isListenTogetherActive() && !PlayerManager.safetyPausePendingResume &&
+      !PlayerManager.safetyResumeInFlight && !PlayerManager.isListenTogetherAudioRouteMuteSuppressed();
+  }
+
+  // Separate from the loader's state waiter: an annual handoff must never
+  // replace a pending initialized/prepared wait or emit a room command.
+  private static annualPauseResult: ((paused: boolean) => void) | null = null;
+  // The preview may time out before AVPlayer actually pauses. A PLAY arriving on either
+  // side of that deadline still belongs to this engine request until the state event.
+  private static annualEnginePause: AnnualEnginePause | null = null;
+
+  static annualTransport(factory: () => AnnualClip): AnnualTransport {
+    const transport: AnnualTransport = {
+      allowed: (): boolean => PlayerManager.canReplayAnnual() && !PlayerManager.resumeOnFocusRegain &&
+        !PlayerManager.isSleepTimerActive() && PlayerManager.status !== PlaybackStatus.LOADING &&
+        !PlayerManager.volumeFader.isFadingOut() && PlayerManager.getTargetVolume() > 0,
+      selection: (): string => {
+        const song = PlayerManager.getCurrentSong();
+        return `${PlayerManager.trackSelectionToken}:${PlayerManager.loadGeneration}:` +
+          `${PlayerManager.engine.getCurrentQueueIndex()}:${song === null ? '' : stableKeyOf(song)}`;
+      },
+      playing: (): boolean => PlayerManager.status === PlaybackStatus.PLAYING && PlayerManager.playWhenReady &&
+        PlayerManager.progressTrackToken === PlayerManager.trackSelectionToken &&
+        PlayerManager.getCurrentSong() !== null && PlayerManager.player?.state === 'playing',
+      quiet: (): boolean => !PlayerManager.playWhenReady && PlayerManager.status !== PlaybackStatus.PLAYING &&
+        PlayerManager.player?.state !== 'playing',
+      pause: (): Promise<boolean> => PlayerManager.pauseForAnnual(),
+      resume: async (): Promise<void> => {
+        if (PlayerManager.status !== PlaybackStatus.PAUSED || PlayerManager.player?.state !== 'paused') {
+          return;
+        }
+        PlayerManager.volumeFader.snapTo(PlayerManager.getTargetVolume());
+        PlayerManager.playWhenReady = true;
+        await PlayerManager.resumeIfPrepared(PlayerManager.trackSelectionToken, false);
+      },
+      createClip: factory
+    };
+    return transport;
+  }
+
+  private static pauseForAnnual(): Promise<boolean> {
+    const player = PlayerManager.player;
+    if (player === null || PlayerManager.annualPauseResult !== null) {
+      return Promise.resolve(false);
+    }
+    const generation = ++PlayerManager.pauseGeneration;
+    const selection = PlayerManager.trackSelectionToken;
+    const load = PlayerManager.loadGeneration;
+    const originalRevision = AnnualSoundtrackCore.controlRevision();
+    const wasPlaying = PlayerManager.playWhenReady;
+    const request: AnnualEnginePause = {
+      current: (): boolean => generation === PlayerManager.pauseGeneration && selection === PlayerManager.trackSelectionToken &&
+        load === PlayerManager.loadGeneration && player === PlayerManager.player,
+      playRequested: false,
+      restoreRevision: -1
+    };
+    PlayerManager.annualEnginePause = request;
+    PlayerManager.volumeFader.cancel();
+    PlayerManager.playWhenReady = false;
+    return new Promise<boolean>((resolve) => {
+      const finish = (paused: boolean): void => {
+        if (PlayerManager.annualPauseResult !== finish) {
+          return;
+        }
+        clearTimeout(timeout);
+        PlayerManager.annualPauseResult = null;
+        const current = request.current();
+        if (!paused && current && PlayerManager.annualEnginePause === request &&
+          PlayerManager.status === PlaybackStatus.PLAYING && (player.state === 'playing' || player.state === 'paused') &&
+          (request.playRequested || (wasPlaying && originalRevision === AnnualSoundtrackCore.controlRevision()))) {
+          PlayerManager.playWhenReady = true;
+          PlayerManager.volumeFader.snapTo(PlayerManager.getTargetVolume());
+        }
+        resolve(paused && current && player.state === 'paused');
+      };
+      const timeout = setTimeout(() => {
+        // The lease expires, not the AVPlayer request. Its state can precede the callback.
+        if (wasPlaying) {
+          request.restoreRevision = originalRevision;
+        }
+        finish(false);
+      }, 2000);
+      PlayerManager.annualPauseResult = finish;
+      const rejected = (): void => {
+        finish(false);
+        if (PlayerManager.annualEnginePause === request) {
+          PlayerManager.annualEnginePause = null;
+        }
+      };
+      try {
+        player.pause().catch(rejected);
+      } catch (_) {
+        rejected();
+      }
+    });
+  }
 
   private static isListenTogetherActive(): boolean {
     const delegate = PlayerManager.listenTogetherDelegate;
@@ -1202,6 +1322,7 @@ export class PlayerManager {
    * settings.
    */
   static onListenTogetherRoomStateChanged(): void {
+    AnnualSoundtrackCore.interrupt();
     PlayerManager.castUrl = '';
     PlayerManager.updateCastEligibility();
     if (PlayerManager.isListenTogetherActive()) {
@@ -1233,6 +1354,7 @@ export class PlayerManager {
     startIndex: number,
     source: ListenTogetherPlaybackCommandSource = ListenTogetherPlaybackCommandSource.LOCAL
   ): Promise<void> {
+    AnnualSoundtrackCore.interrupt();
     if (songs.length === 0) {
       return;
     }
@@ -1258,6 +1380,7 @@ export class PlayerManager {
   static async play(
     source: ListenTogetherPlaybackCommandSource = ListenTogetherPlaybackCommandSource.LOCAL
   ): Promise<void> {
+    AnnualSoundtrackCore.interrupt();
     if (PlayerManager.consumeLocalPlayForSafetyResume(source)) {
       return;
     }
@@ -1273,6 +1396,11 @@ export class PlayerManager {
       return;
     }
     const player = PlayerManager.player;
+    const pending = PlayerManager.annualEnginePause;
+    if (pending !== null && pending.current() && PlayerManager.status === PlaybackStatus.PLAYING) {
+      pending.playRequested = true;
+      return;
+    }
     if (player !== null && PlayerManager.progressTrackToken === PlayerManager.trackSelectionToken &&
       (PlayerManager.status === PlaybackStatus.PAUSED || PlayerManager.volumeFader.isFadingOut())) {
       const selection = PlayerManager.trackSelectionToken;
@@ -1347,6 +1475,8 @@ export class PlayerManager {
   static async pause(
     source: ListenTogetherPlaybackCommandSource = ListenTogetherPlaybackCommandSource.LOCAL
   ): Promise<void> {
+    AnnualSoundtrackCore.interrupt();
+    PlayerManager.annualEnginePause = null;
     // User-facing pause cancels any pending auto-resume intent.
     PlayerManager.resumeOnFocusRegain = false;
     PlayerManager.playWhenReady = false;
@@ -1413,6 +1543,7 @@ export class PlayerManager {
     auto: boolean = false,
     source: ListenTogetherPlaybackCommandSource = ListenTogetherPlaybackCommandSource.LOCAL
   ): Promise<void> {
+    AnnualSoundtrackCore.interrupt();
     // Force (wrap/rebuild) is only legitimate under repeat-all or explicit
     // skip-after-failure, mirroring Android nextImpl(force).
     if (PlayerManager.isSmartShuffleActive()) {
@@ -1452,6 +1583,7 @@ export class PlayerManager {
   static async previous(
     source: ListenTogetherPlaybackCommandSource = ListenTogetherPlaybackCommandSource.LOCAL
   ): Promise<void> {
+    AnnualSoundtrackCore.interrupt();
     if (PlayerManager.engine.hasPrevious()) {
       PlayerManager.recordDeparture(false);
     }
@@ -1476,6 +1608,7 @@ export class PlayerManager {
     queueIndex: number,
     source: ListenTogetherPlaybackCommandSource = ListenTogetherPlaybackCommandSource.LOCAL
   ): Promise<void> {
+    AnnualSoundtrackCore.interrupt();
     if (queueIndex >= 0 && queueIndex < PlayerManager.queue.length &&
       queueIndex !== PlayerManager.engine.getCurrentQueueIndex()) {
       PlayerManager.recordDeparture(false);
@@ -1516,6 +1649,8 @@ export class PlayerManager {
    * player state after the clear.
    */
   static async clearQueue(): Promise<void> {
+    AnnualSoundtrackCore.interrupt();
+    PlayerManager.annualEnginePause = null;
     PlayerManager.flushPlaybackStatsAsync();
     PlayerManager.playWhenReady = false;
     PlayerManager.trackSelectionToken++;
@@ -1764,6 +1899,7 @@ export class PlayerManager {
     timeMs: number,
     source: ListenTogetherPlaybackCommandSource = ListenTogetherPlaybackCommandSource.LOCAL
   ): Promise<void> {
+    AnnualSoundtrackCore.interrupt();
     if (PlayerManager.isCasting()) {
       await PlayerManager.cast?.seek(timeMs);
       return;
@@ -1869,6 +2005,7 @@ export class PlayerManager {
   }
 
   static setRepeatMode(mode: RepeatMode): void {
+    AnnualSoundtrackCore.interrupt();
     PlayerManager.engine.setRepeatMode(mode);
     AppStorage.setOrCreate(PlaybackConstants.KEY_REPEAT_MODE, mode);
     PlayerManager.schedulePersist(0);
@@ -1921,6 +2058,7 @@ export class PlayerManager {
   }
 
   static setSpeed(speed: number): void {
+    AnnualSoundtrackCore.interrupt();
     if (PlayerManager.isCasting()) {
       PlayerManager.cast?.speed(speed);
       return;
@@ -1938,6 +2076,7 @@ export class PlayerManager {
    * untouched.
    */
   static setVolume(volume: number): void {
+    AnnualSoundtrackCore.interrupt();
     const clamped = Math.min(1, Math.max(0, volume));
     SettingsRepository.setNumber(SettingsRepository.KEY_PLAYBACK_VOLUME, clamped);
     // An explicit volume change cancels any fade in flight and lands on the
@@ -2023,18 +2162,22 @@ export class PlayerManager {
   // --------------------------------------------------------------------------
 
   static setSleepCountdown(minutes: number, finishCurrentOnExpiry: boolean = false): void {
+    AnnualSoundtrackCore.interrupt();
     PlayerManager.sleepTimer.startCountdown(minutes, finishCurrentOnExpiry);
   }
 
   static setSleepFinishCurrent(): void {
+    AnnualSoundtrackCore.interrupt();
     PlayerManager.sleepTimer.startFinishCurrent();
   }
 
   static setSleepFinishPlaylist(): void {
+    AnnualSoundtrackCore.interrupt();
     PlayerManager.sleepTimer.startFinishPlaylist();
   }
 
   static cancelSleepTimer(): void {
+    AnnualSoundtrackCore.interrupt();
     PlayerManager.sleepTimer.cancel();
     PlayerManager.publishSleepState();
   }
@@ -2180,6 +2323,8 @@ export class PlayerManager {
 
   private static async loadSong(startPositionMs: number = 0, isRetry: boolean = false,
     automaticReturn: boolean = false): Promise<void> {
+    AnnualSoundtrackCore.interrupt();
+    PlayerManager.annualEnginePause = null;
     const generation = ++PlayerManager.loadGeneration;
     // Only the automatic attempt must fail silent. A manual retry of the
     // same selection retains its position but may repair a corrupt download.
@@ -2256,7 +2401,7 @@ export class PlayerManager {
         const resolved = await PlayerManager.resolveStreamUrl(song);
         if (generation !== PlayerManager.loadGeneration) {
           // Superseded mid-resolution: the fd/pending descriptor opened for
-          // this chain stays until the next openLocalFd recycles it, but no
+          // this chain stays until the next local load recycles it, but no
           // catalog provenance is committed (the failure self-heal of the
           // *current* chain must not see this chain's key).
           return;
@@ -2282,16 +2427,13 @@ export class PlayerManager {
         }
         if (resolved.url.startsWith('fd://') && PlayerManager.pendingLocalDescriptor !== null) {
           // Local sources bypass MediaSource entirely: the descriptor goes
-          // through the player's fdSrc property (see openLocalFd).
+          // through the player's fdSrc property (see resolveLocalStreamUrl).
           player.fdSrc = PlayerManager.pendingLocalDescriptor;
           PlayerManager.pendingLocalDescriptor = null;
         } else {
           // Bilibili CDN hosts require a web Referer + desktop UA (plus the login
           // cookie when present) or the player's own fetch is rejected with 403.
-          const biliCookie = BiliCookieRepository.isLoggedIn()
-            ? buildBiliCookieHeader(BiliCookieRepository.getCookies())
-            : '';
-          const headers = streamHeadersFor(resolved.url, biliCookie);
+          const headers = playbackHeaders(resolved.url);
           playedHeaders = headers;
           source = Object.keys(headers).length > 0
             ? media.createMediaSourceWithUrl(resolved.url, headers)
@@ -2656,15 +2798,33 @@ export class PlayerManager {
           BackgroundTaskRunner.start(PlayerManager.context);
         }
         break;
-      case 'paused':
+      case 'paused': {
+        const pending = PlayerManager.annualEnginePause;
+        PlayerManager.annualEnginePause = null;
         PlayerManager.publishStatus(PlaybackStatus.PAUSED);
         // Checkpoint, not a play: resuming the same track continues the
         // session and must not count twice.
         PlayerManager.flushPlaybackStatsAsync(false);
         PlayerManager.schedulePersist(0);
         PlayerManager.stopContinuousTask();
+        PlayerManager.annualPauseResult?.(true);
+        if (pending !== null && pending.current() && PlayerManager.playWhenReady &&
+          PlayerManager.player?.state === 'paused') {
+          const resume = pending.playRequested ? PlayerManager.canResumeLocalAfterAnnual() :
+            pending.restoreRevision === AnnualSoundtrackCore.controlRevision() && PlayerManager.canReplayAnnual();
+          if (!resume) {
+            // A revoked timeout must not leave a paused player looking busy to the next preview.
+            PlayerManager.playWhenReady = false;
+            break;
+          }
+          // Do not emit a second PLAY to room listeners.
+          PlayerManager.volumeFader.snapTo(PlayerManager.getTargetVolume());
+          PlayerManager.resumeIfPrepared(PlayerManager.trackSelectionToken, false);
+        }
         break;
+      }
       case 'completed':
+        PlayerManager.annualEnginePause = null;
         // The outgoing source may finish during a manual switch. It must not
         // credit or auto-advance the already selected replacement.
         if (PlayerManager.progressTrackToken !== PlayerManager.trackSelectionToken ||
@@ -2696,6 +2856,7 @@ export class PlayerManager {
   }
 
   private static async handleCompletion(): Promise<void> {
+    AnnualSoundtrackCore.interrupt();
     if (PlayerManager.isSmartShuffleActive() &&
       PlayerManager.startedTrackToken === PlayerManager.trackSelectionToken) {
       // Natural completion counts as a play regardless of subsequent
@@ -2946,6 +3107,8 @@ export class PlayerManager {
   }
 
   private static onPlayerError(error: BusinessError): void {
+    PlayerManager.annualEnginePause = null;
+    AnnualSoundtrackCore.interrupt();
     Logger.error(`AVPlayer error: code=${error.code} message=${error.message}`);
     PlayerManager.publishStatus(PlaybackStatus.ERROR);
     PlayerManager.stopContinuousTask();
@@ -2977,6 +3140,10 @@ export class PlayerManager {
    * the system itself.
    */
   private static onAudioInterrupt(event: audio.InterruptEvent): void {
+    if (event.hintType === InterruptValues.HINT_PAUSE || event.hintType === InterruptValues.HINT_STOP ||
+      event.hintType === InterruptValues.HINT_DUCK) {
+      AnnualSoundtrackCore.interrupt();
+    }
     const wasPlaying = PlayerManager.status === PlaybackStatus.PLAYING;
     const action = AudioInterruptPolicy.decide(
       event.hintType,
@@ -2990,6 +3157,9 @@ export class PlayerManager {
 
   private static onOutputDeviceChange(info: audio.AudioStreamDeviceChangeInfo): void {
     const action = AudioInterruptPolicy.decideForDeviceChange(info.changeReason);
+    if (action === InterruptAction.PAUSE_PERMANENT) {
+      AnnualSoundtrackCore.interrupt();
+    }
     // Upstream #318/#359: a listener losing its output device keeps playing
     // muted instead of pausing — a local pause would desync the room, and the
     // safety resume can only catch up whole segments. #359 extends this to
@@ -3119,6 +3289,7 @@ export class PlayerManager {
     const player = PlayerManager.player;
     switch (action) {
       case InterruptAction.PAUSE_TRANSIENT:
+        PlayerManager.annualEnginePause = null;
         PlayerManager.resumeOnFocusRegain = true;
         PlayerManager.playWhenReady = false;
         // The system owns this pause (and any ducking ramp); stop our fade
@@ -3129,6 +3300,7 @@ export class PlayerManager {
         PlayerManager.flushPlaybackStatsAsync(false);
         break;
       case InterruptAction.PAUSE_PERMANENT:
+        PlayerManager.annualEnginePause = null;
         PlayerManager.resumeOnFocusRegain = false;
         PlayerManager.playWhenReady = false;
         PlayerManager.volumeFader.cancel();
@@ -3473,6 +3645,11 @@ export class PlayerManager {
   }
 
   private static publishQueue(): void {
+    AnnualSoundtrackCore.interrupt();
+    PlayerManager.publishQueueSnapshot();
+  }
+
+  private static publishQueueSnapshot(): void {
     const queueIndex = PlayerManager.engine.getCurrentQueueIndex();
     const state = new QueueState(
       PlayerManager.queue,

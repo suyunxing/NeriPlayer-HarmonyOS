@@ -38,8 +38,8 @@ export class CoverArtColorCache {
     return CoverArtColorCache.core.peek(coverUrl);
   }
 
-  static getOrLoad(coverUrl: string): Promise<string | null> {
-    return CoverArtColorCache.core.getOrLoad(coverUrl);
+  static getOrLoad(coverUrl: string, retryMiss: boolean = false): Promise<string | null> {
+    return CoverArtColorCache.core.getOrLoad(coverUrl, retryMiss);
   }
 
   /**
@@ -120,16 +120,15 @@ export class CoverArtColorCache {
         desiredPixelFormat: image.PixelMapFormat.RGBA_8888
       });
       const pixelInfo = await pixelMap.getImageInfo();
-      const stride = pixelInfo.stride > 0 ? pixelInfo.stride : pixelInfo.size.width * 4;
-      const raw = new ArrayBuffer(pixelInfo.size.height * stride);
-      await pixelMap.readPixelsToBuffer(raw);
-      const bytes = new Uint8Array(raw);
-      const pixels = new Uint8Array(pixelInfo.size.width * pixelInfo.size.height * 4);
-      const rowBytes = pixelInfo.size.width * 4;
-      for (let row = 0; row < pixelInfo.size.height; row++) {
-        pixels.set(bytes.subarray(row * stride, row * stride + rowBytes), row * rowBytes);
+      // ImageKit exports tightly packed pixels, even on a DMA PixelMap whose native rows
+      // are padded (96 RGBA pixels: 384 exported bytes, e.g. 512 bytes in the source).
+      if (pixelInfo.pixelFormat !== image.PixelMapFormat.RGBA_8888 || pixelInfo.size.width !== targetW ||
+        pixelInfo.size.height !== targetH) {
+        return null;
       }
-      const seed = Palette.extractSeedHex(pixels, pixelInfo.size.width, pixelInfo.size.height);
+      const raw = new ArrayBuffer(targetW * targetH * 4);
+      await pixelMap.readPixelsToBuffer(raw);
+      const seed = Palette.extractSeedHex(new Uint8Array(raw), targetW, targetH);
       const scheme = await CoverArtColorCache.extractScheme(pixelMap, seed);
       if (scheme !== null) {
         CoverArtColorCache.stashScheme(coverUrl, scheme);
