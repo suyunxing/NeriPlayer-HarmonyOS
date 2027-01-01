@@ -120,7 +120,7 @@ export struct AnnualChapter {
       if (this.albums.length > 0) {
         this.coverWall()
       }
-    }.width('100%').aspectRatio(ratio).clip(true).accessibilityLevel('no')
+    }.width('100%').constraintSize({ maxWidth: 440 }).aspectRatio(ratio).clip(true).accessibilityLevel('no')
   }
 
   @Builder
