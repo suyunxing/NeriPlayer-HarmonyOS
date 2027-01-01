@@ -648,7 +648,8 @@ export class PlayerManager {
         PlayerManager.queue[index] = song;
       }
     }
-    PlayerManager.publishQueue();
+    // Updating display fields does not transfer playback authority.
+    PlayerManager.publishQueueSnapshot();
     const current = PlayerManager.getCurrentSong();
     if (current !== null && stableKeyOf(current) === key) {
       PlayerManager.publishCurrentSong(song);
@@ -722,6 +723,8 @@ export class PlayerManager {
       return Promise.resolve(false);
     }
     const generation = ++PlayerManager.pauseGeneration;
+    const selection = PlayerManager.trackSelectionToken;
+    const load = PlayerManager.loadGeneration;
     PlayerManager.volumeFader.cancel();
     PlayerManager.playWhenReady = false;
     return new Promise<boolean>((resolve) => {
@@ -731,12 +734,20 @@ export class PlayerManager {
         }
         clearTimeout(timeout);
         PlayerManager.annualPauseResult = null;
-        if (!paused && generation === PlayerManager.pauseGeneration && player === PlayerManager.player &&
-          player.state === 'playing' && PlayerManager.status === PlaybackStatus.PLAYING) {
+        const current = generation === PlayerManager.pauseGeneration && selection === PlayerManager.trackSelectionToken &&
+          load === PlayerManager.loadGeneration && player === PlayerManager.player;
+        if (!paused && current && player.state === 'playing' && PlayerManager.status === PlaybackStatus.PLAYING) {
           PlayerManager.playWhenReady = true;
           PlayerManager.volumeFader.snapTo(PlayerManager.getTargetVolume());
         }
-        resolve(paused && player === PlayerManager.player && player.state === 'paused');
+        const confirmed = paused && current && player.state === 'paused';
+        // We cleared playWhenReady before pause(). Only a newer play intent can set it again.
+        // The original PLAY was already emitted, so resume the engine without replaying the command.
+        if (confirmed && PlayerManager.playWhenReady && PlayerManager.canReplayAnnual()) {
+          PlayerManager.volumeFader.snapTo(PlayerManager.getTargetVolume());
+          PlayerManager.resumeIfPrepared(selection, false);
+        }
+        resolve(confirmed);
       };
       const timeout = setTimeout(() => finish(false), 2000);
       PlayerManager.annualPauseResult = finish;
@@ -2288,12 +2299,12 @@ export class PlayerManager {
         break;
       case 'paused':
         PlayerManager.publishStatus(PlaybackStatus.PAUSED);
-        PlayerManager.annualPauseResult?.(true);
         // Checkpoint, not a play: resuming the same track continues the
         // session and must not count twice.
         PlayerManager.flushPlaybackStatsAsync(false);
         PlayerManager.schedulePersist(0);
         PlayerManager.stopContinuousTask();
+        PlayerManager.annualPauseResult?.(true);
         break;
       case 'completed':
         // The outgoing source may finish during a manual switch. It must not
@@ -3077,6 +3088,10 @@ export class PlayerManager {
 
   private static publishQueue(): void {
     AnnualSoundtrackCore.interrupt();
+    PlayerManager.publishQueueSnapshot();
+  }
+
+  private static publishQueueSnapshot(): void {
     const queueIndex = PlayerManager.engine.getCurrentQueueIndex();
     const state = new QueueState(
       PlayerManager.queue,

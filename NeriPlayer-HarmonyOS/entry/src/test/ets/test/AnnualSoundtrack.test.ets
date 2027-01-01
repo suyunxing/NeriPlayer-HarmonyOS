@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0
 
-import { describe, it, expect } from '@ohos/hypium';
+import { PlayerManager } from '../../../main/ets/player/PlayerManager';
+import { PlaybackStatus } from '../../../main/ets/player/PlaybackConstants';
+import { describe, it, expect, MockKit } from '@ohos/hypium';
 import { SongItem } from '../../../main/ets/model/SongItem';
 import {
   AnnualClip, AnnualSoundtrackCore, AnnualTimer, AnnualTransport, annualSeekMs
@@ -125,8 +127,100 @@ class Rig implements AnnualTransport, AnnualTimer {
   }
 }
 
+// Keep the real PlayerManager command and state-change paths; only the engine is delayed.
+class DelayedPlayer {
+  state: string = 'playing';
+  plays: number = 0;
+
+  pause(): Promise<void> {
+    return Promise.resolve();
+  }
+
+  play(): Promise<void> {
+    this.plays++;
+    this.state = 'playing';
+    return Promise.resolve();
+  }
+}
+
+async function playDuringHandoff(thenPause: boolean, switchTrack: boolean): Promise<number> {
+  const mocks = new MockKit();
+  const engine = new DelayedPlayer();
+  try {
+    mocks.mockProperty(PlayerManager, 'player', engine);
+    mocks.mockProperty(PlayerManager, 'status', PlaybackStatus.PLAYING);
+    mocks.mockProperty(PlayerManager, 'playWhenReady', true);
+    mocks.mockProperty(PlayerManager, 'pauseGeneration', 0);
+    mocks.mockProperty(PlayerManager, 'trackSelectionToken', 1);
+    mocks.mockProperty(PlayerManager, 'progressTrackToken', 1);
+    mocks.mockProperty(PlayerManager, 'startedTrackToken', 1);
+    mocks.mockProperty(PlayerManager, 'resumeOnFocusRegain', false);
+    mocks.mockProperty(PlayerManager, 'getCurrentSong', (): SongItem => new SongItem(1));
+    mocks.mockProperty(PlayerManager, 'getFadeOutMs', (): number => 0);
+    mocks.mockProperty(PlayerManager, 'getTargetVolume', (): number => 1);
+    mocks.mockProperty(PlayerManager, 'publishStatus', (): void => {});
+    mocks.mockProperty(PlayerManager, 'schedulePersist', (): void => {});
+    mocks.mockProperty(PlayerManager, 'stopContinuousTask', (): void => {});
+    mocks.mockProperty(PlayerManager, 'flushPlaybackStatsAsync', (): void => {});
+    const signal = mocks.mockPrivateFunc(PlayerManager, 'onPlayerStateChange') as (state: string) => void;
+    const pending = PlayerManager.annualTransport(() => new FakeClip()).pause();
+    await PlayerManager.play();
+    expect(engine.plays).assertEqual(0);
+    if (thenPause) {
+      await PlayerManager.pause();
+    }
+    if (switchTrack) {
+      mocks.mockProperty(PlayerManager, 'trackSelectionToken', 2);
+    }
+    engine.state = 'paused';
+    signal('paused');
+    await pending;
+    await settle();
+    return engine.plays;
+  } finally {
+    mocks.clear(PlayerManager);
+  }
+}
+
 export default function annualSoundtrackTest(): void {
   describe('AnnualSoundtrack', () => {
+    it('explicitPlaySurvivesAnnualPauseConfirmationOnlyForTheCurrentTrack', 0, async () => {
+      expect(await playDuringHandoff(false, false)).assertEqual(1);
+      expect(await playDuringHandoff(true, false)).assertEqual(0);
+      expect(await playDuringHandoff(false, true)).assertEqual(0);
+    });
+
+    it('metadataPublishKeepsPreviewAndRestoresButQueueEditsRevokeIt', 0, async () => {
+      const mocks = new MockKit();
+      const rig = new Rig();
+      const edited = new Rig();
+      try {
+        const songs = [new SongItem(1), new SongItem(2)];
+        mocks.mockProperty(PlayerManager, 'queue', songs);
+        mocks.mockProperty(PlayerManager, 'schedulePersist', (): void => {});
+        mocks.mockProperty(PlayerManager, 'notify', (): void => {});
+        mocks.mockProperty(AppStorage, 'setOrCreate', (): void => {});
+        const clip = await rig.start();
+        const update = new SongItem(1);
+        update.customName = 'matched';
+        PlayerManager.applySongMetadataUpdate(update);
+        expect(PlayerManager.getQueue()[0].displayName).assertEqual('matched');
+        expect(clip.releases).assertEqual(0);
+        await rig.session.close(true);
+        expect(rig.resumes).assertEqual(1);
+        await edited.start();
+        PlayerManager.reverseQueue();
+        expect(edited.status).assertEqual('interrupted');
+        await edited.session.close(true);
+        expect(edited.resumes).assertEqual(0);
+      } finally {
+        await rig.session.close(false);
+        await edited.session.close(false);
+        mocks.clear(AppStorage);
+        mocks.clear(PlayerManager);
+      }
+    });
+
     it('clampsOneThirdSeekToThePlayableWindow', 0, () => {
       expect(annualSeekMs(180000)).assertEqual(60000);
       expect(annualSeekMs(18000)).assertEqual(3000);

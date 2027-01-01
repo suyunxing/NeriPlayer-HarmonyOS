@@ -234,8 +234,11 @@ export class PlaybackStatsRepository {
           return null;
         }
         const sameGeneration = previous.clearedAt === root.clearedAt;
+        // A failed flush can leave the new generation in the preferences cache. Until the UI
+        // has been notified, retries must still verify both copies before publishing it.
+        const needsNotification = (AppStorage.get<number>('annual.generation') ?? 0) !== root.clearedAt;
         const json = JSON.stringify(root);
-        if (sameGeneration) {
+        if (sameGeneration && !needsNotification) {
           await SchemaStore.save(PlaybackStatsRepository.KEY, json, (value: string) => value);
         } else {
           // Rotating the old stats into .bak here would resurrect cleared reports on recovery.
@@ -247,7 +250,7 @@ export class PlaybackStatsRepository {
         }
         const capture = PlaybackStatsRepository.captureAnnual;
         const next = capture === null ? null : capture(root, new Date(), true, sameGeneration ? previous : null);
-        if (!sameGeneration) {
+        if (needsNotification) {
           AppStorage.setOrCreate('annual.generation', root.clearedAt);
         }
         return next;
