@@ -554,7 +554,8 @@ export class PlayerManager {
     const track: CastTrack = {
       selection: PlayerManager.trackSelectionToken, title: song.displayName, artist: song.displayArtist,
       album: song.album, duration: PlayerManager.durationMs, position: position, lyric: AVSessionManager.castLyric(song),
-      open: (progress: (percent: number) => void): Promise<CastResource> => source.resolve(song, url, progress)
+      open: (progress: (percent: number) => void, protocols: number): Promise<CastResource> =>
+        source.resolve(song, url, progress, protocols)
     };
     await cast.select(track, PlayerManager.playWhenReady);
   }

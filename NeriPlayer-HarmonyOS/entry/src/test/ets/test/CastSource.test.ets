@@ -6,7 +6,7 @@ import {
   HttpStreamDownloader, StreamDownloadHeaders, StreamEvents, StrictStreamOptions
 } from '../../../main/ets/network/HttpStreamDownloader';
 import {
-  CAST_LIMIT, CastBody, CastReason, CastRoute, castRoute, CastSourceError, CastStage
+  CAST_LIMIT, CastBody, CastReason, CastRoute, castRoute, CastSourceError, CastStage, preferDlnaMp3, usableDlnaMp3
 } from '../../../main/ets/player/cast/CastSourcePolicy';
 
 // Drive the same event handlers as NetworkKit, without a socket or a cache file.
@@ -142,6 +142,27 @@ export default function castSourceTest(): void {
       expect(body.accept(128)).assertTrue();
       expect(body.complete(200, 127)).assertFalse();
       expect(body.failure?.stage).assertEqual(CastStage.STORAGE);
+    });
+
+    it('onlyDlnaOnlyNeteaseNeedsCompatibilityLookup', 0, () => {
+      const aac = 'https://m7.music.126.net/jdyyaac/song.m4a?expires=1700000900';
+      expect(preferDlnaMp3(4, 42, aac, now)).assertTrue();
+      expect(preferDlnaMp3(4, 42, '', now)).assertTrue();
+      expect(preferDlnaMp3(4, 42, 'https://m7.music.126.net/song.mp3?expires=1700000900', now)).assertFalse();
+      expect(preferDlnaMp3(4, 42, 'https://x.bilivideo.cn/a.m4s?deadline=1700000900', now)).assertFalse();
+      expect(preferDlnaMp3(4, Number.NaN, aac, now)).assertFalse();
+      for (const protocols of [0, 2, 6]) {
+        expect(preferDlnaMp3(protocols, 42, aac, now)).assertFalse();
+      }
+    });
+
+    it('dlnaMp3MustPassBothSourceAndReceiverPolicies', 0, () => {
+      expect(usableDlnaMp3('https://m7.music.126.net/jdymusic/song.mp3?x=1', now)).assertTrue();
+      for (const url of ['', 'https://m7.music.126.net/song.aac?x=.mp3', 'https://other.example/song.mp3',
+        'https://r.googlevideo.com/song.mp3', 'https://m7.music.126.net/song.mp3?expires=1',
+        'https://m7.music.126.net/song.mp3?password=x', 'https://m7.music.126.net/song.mp3?music_u=x']) {
+        expect(usableDlnaMp3(url, now)).assertFalse();
+      }
     });
 
     it('routesByFinalCdnIncludingFallback', 0, () => {

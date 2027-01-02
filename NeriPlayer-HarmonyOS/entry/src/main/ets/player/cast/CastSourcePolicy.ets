@@ -5,6 +5,7 @@ import { trustedListenTogetherStreamUrl } from '../../listentogether/mapping/Lis
 import { ListenTogetherChannels } from '../../listentogether/protocol/ListenTogetherChannels';
 import { StrictStreamError, StrictStreamFailure } from '../../network/HttpStreamDownloader';
 import { streamHeadersFor } from '../../network/StreamHeaders';
+import { SystemCastPolicy } from './SystemCastPolicy';
 
 export const CAST_LIMIT: number = 128 * 1024 * 1024;
 const FREE_RESERVE: number = 16 * 1024 * 1024;
@@ -100,6 +101,25 @@ export function castRoute(url: string, nowMs: number, reuse: boolean): CastRoute
     return CastRoute.REJECT;
   }
   return CastRoute.DIRECT;
+}
+
+/** A capabilities mask is not a negotiated protocol. Leave dual-mode receivers alone. */
+export function preferDlnaMp3(protocols: number, id: number, current: string, nowMs: number): boolean {
+  if (protocols !== 4 || !Number.isSafeInteger(id) || id <= 0) { // TYPE_DLNA only
+    return false;
+  }
+  if (current.length === 0) {
+    return true;
+  }
+  // Do not replace a Bilibili fallback just because the queue entry is NetEase.
+  return trustedListenTogetherStreamUrl(ListenTogetherChannels.NETEASE, current) !== null &&
+    (!/\.mp3$/i.test(current.split('?')[0]) || castRoute(current, nowMs, true) !== CastRoute.DIRECT);
+}
+
+export function usableDlnaMp3(url: string, nowMs: number): boolean {
+  return /\.mp3$/i.test(url.split('?')[0]) && SystemCastPolicy.publicUri(url) &&
+    trustedListenTogetherStreamUrl(ListenTogetherChannels.NETEASE, url) !== null &&
+    castRoute(url, nowMs, false) === CastRoute.DIRECT;
 }
 
 /** Validate an entire identity-encoded object, never a segment, playlist or error page. */

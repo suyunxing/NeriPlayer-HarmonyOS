@@ -38,9 +38,16 @@ interface NeteaseSearchResult {
   songs?: NeteaseSong[];
 }
 
+interface NeteaseUrlEntry {
+  id: number;
+  url?: string;
+  type?: string;
+  freeTrialInfo?: Object | null;
+}
+
 interface NeteaseUrlResponse {
   code: number;
-  data?: NeteaseSong[];
+  data?: NeteaseUrlEntry[];
 }
 
 interface NeteaseLyricResponse {
@@ -319,21 +326,31 @@ export class NeteaseApi {
    * periodic filler runs (~1.2% of bytes) that stream fine but fail local
    * playback with 5400106 CONTAINER_ERR once committed to disk.
    */
-  static async getSongUrlLegacy(id: number): Promise<string> {
+  static async getSongUrlLegacy(id: number, fullMp3Only: boolean = false): Promise<string> {
     try {
       const legacy = await HttpClient.getText(
         `${Constants.NETEASE_BASE}/api/song/enhance/player/url?ids=[${id}]&br=320000`,
         NeteaseApi.headers()
       );
-      const parsed = JSON.parse(legacy) as NeteaseUrlResponse;
-      if (parsed.data !== undefined && parsed.data.length > 0 && parsed.data[0].url !== undefined) {
-        return parsed.data[0].url;
-      }
+      return NeteaseApi.parseLegacyUrl(legacy, id, fullMp3Only);
     } catch (error) {
-      const e = error as Error;
-      Logger.warn(`NeteaseApi legacy url failed: ${e.message}`);
+      Logger.warn('NeteaseApi legacy url unavailable');
+      return '';
     }
-    return '';
+  }
+
+  static parseLegacyUrl(raw: string, id: number, fullMp3Only: boolean): string {
+    const parsed = JSON.parse(raw) as NeteaseUrlResponse;
+    const entry = parsed.data?.[0];
+    if (!entry || typeof entry.url !== 'string') {
+      return '';
+    }
+    // A preview from the anonymous endpoint must never replace an authorized full track.
+    if (fullMp3Only && (parsed.code !== 200 || entry.id !== id || entry.freeTrialInfo != null ||
+      (entry.type !== undefined && entry.type.toLowerCase() !== 'mp3') || !/\.mp3$/i.test(entry.url.split('?')[0]))) {
+      return '';
+    }
+    return entry.url;
   }
 
   static async getLyric(id: number): Promise<LyricPayload> {

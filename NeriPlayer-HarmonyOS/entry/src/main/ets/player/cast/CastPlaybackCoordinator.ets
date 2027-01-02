@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0
 
+import { Logger } from '../../app/Logger';
 import { SystemTickScheduler, TickScheduler } from '../SleepTimer';
 import { CastEvents, CastItem, CastPort, CastState } from './CastTypes';
 
@@ -18,7 +19,7 @@ export interface CastTrack {
   duration: number;
   position: number;
   lyric: string;
-  open: (progress: (percent: number) => void) => Promise<CastLease>;
+  open: (progress: (percent: number) => void, protocols: number) => Promise<CastLease>;
 }
 
 export interface CastHost {
@@ -47,6 +48,10 @@ class Connection {
   confirmed: boolean = false;
   seek: boolean = false;
   speed: boolean = false;
+  playingSeq: number = 0;
+  positionSeq: number = 0;
+  durationSeq: number = 0;
+  speedSeq: number = 0;
 
   constructor(port: CastPort) {
     this.port = port;
@@ -246,7 +251,7 @@ export class CastPlaybackCoordinator {
         if (this.live(c, gen)) {
           this.host.phase('preparing', this.device, percent);
         }
-      });
+      }, c.port.supportedProtocols ?? 0);
     } catch (_) {
       if (this.live(c, gen)) {
         this.fail('source');
@@ -321,6 +326,7 @@ export class CastPlaybackCoordinator {
       }
       this.watchdog = setTimeout((): void => {
         if (this.live(c, gen)) {
+          Logger.warn(`Cast timeout prepared=${c.prepared} started=${c.started} pending=${this.pending}`);
           this.fail();
         }
       }, 2500);
@@ -329,18 +335,18 @@ export class CastPlaybackCoordinator {
   }
 
   private async query(c: Connection, gen: number): Promise<void> {
-    const reports = this.reports;
+    const seq = ++this.reports;
     try {
       const state = await c.port.state();
-      if (this.live(c, gen) && reports === this.reports) {
-        await this.report(c, state);
+      if (this.live(c, gen)) {
+        await this.report(c, state, seq);
       }
     } catch (_) {
       // An event may still arrive before the command's deadline.
     }
   }
 
-  private async report(c: Connection, value: CastState): Promise<void> {
+  private async report(c: Connection, value: CastState, seq: number = ++this.reports): Promise<void> {
     const gen = this.generation;
     if (!this.live(c, gen) || !c.prepared || !c.started) {
       return;
@@ -351,32 +357,39 @@ export class CastPlaybackCoordinator {
       value.duration === undefined && value.speed === undefined) {
       return;
     }
-    const seq = ++this.reports;
     try {
       const id = await c.port.currentId();
-      if (!this.live(c, gen) || id !== c.item?.id || seq !== this.reports) {
+      if (!this.live(c, gen) || id !== c.item?.id) {
         return;
       }
     } catch (_) {
       return;
     }
+    // ID lookups can finish out of order. A position-only report cannot supersede
+    // the only PLAY acknowledgement, but a newer PAUSE must still win.
+    const playing = seq > c.playingSeq ? value.playing : undefined;
+    const ms = seq > c.positionSeq ? value.position : undefined;
+    const speed = seq > c.speedSeq ? value.speed : undefined;
+    const duration = seq > c.durationSeq ? value.duration : undefined;
+    if (playing === undefined && ms === undefined && speed === undefined && duration === undefined) {
+      return;
+    }
     const now = this.nowMs();
     const credit = this.credit(now);
-    const ms = value.position;
-    if (value.duration !== undefined && value.duration > 0 && Number.isFinite(value.duration)) {
-      this.duration = value.duration;
+    if (duration !== undefined && duration > 0 && Number.isFinite(duration)) {
+      c.durationSeq = seq;
+      this.duration = duration;
     }
     const accepted = ms !== undefined && ms >= 0 && Number.isFinite(ms) &&
       (this.seekTarget < 0 || Math.abs(ms - this.seekTarget) <= 1500);
     if (accepted && ms !== undefined) {
+      c.positionSeq = seq;
       this.position = this.clamp(ms);
       this.rebase(now);
       if (this.seekTarget >= 0) {
         this.clearSeek();
       }
     }
-    const playing = value.playing;
-    const speed = value.speed;
     // Only a position sample can update the resume point. Integrate the old
     // slope before changing it, without extending the five-second horizon.
     if (!accepted && this.playing && this.seekTarget < 0 && (speed !== undefined || playing === false)) {
@@ -384,10 +397,12 @@ export class CastPlaybackCoordinator {
       this.anchor = now;
     }
     if (speed !== undefined && speed > 0 && Number.isFinite(speed)) {
+      c.speedSeq = seq;
       this.rate = speed;
     }
     if (playing !== undefined && (this.pending === '' ||
       (playing === this.wanted && playing === (this.pending === 'play')))) {
+      c.playingSeq = seq;
       const change = playing !== this.playing || this.pending !== '';
       this.pending = '';
       clearTimeout(this.watchdog);
@@ -407,7 +422,7 @@ export class CastPlaybackCoordinator {
         this.host.playback(playing);
       }
     }
-    if (accepted || value.speed !== undefined || value.duration !== undefined || credit > 0) {
+    if (accepted || speed !== undefined || duration !== undefined || credit > 0) {
       this.host.progress(accepted ? this.position : this.projected(now), this.duration, this.rate, credit, accepted);
     }
   }

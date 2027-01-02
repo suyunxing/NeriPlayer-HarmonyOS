@@ -10,6 +10,8 @@ import { fileIo } from '@kit.CoreFileKit';
 import { media } from '@kit.MediaKit';
 import { MusicPlatform } from '../../../main/ets/model/MusicPlatform';
 import { SongItem } from '../../../main/ets/model/SongItem';
+import { NeteaseApi } from '../../../main/ets/network/NeteaseApi';
+import { preferDlnaMp3 } from '../../../main/ets/player/cast/CastSourcePolicy';
 import { AVSessionManager, SessionControlListener } from '../../../main/ets/player/AVSessionManager';
 import { BackgroundTaskRunner } from '../../../main/ets/player/BackgroundTaskRunner';
 import { CastSource } from '../../../main/ets/player/cast/CastSource';
@@ -128,6 +130,21 @@ async function waitTask(context: common.UIAbilityContext, present: boolean): Pro
 
 export default function castPlaybackTest(): void {
   describe('ActsCastPlaybackTest', () => {
+    it('dlnaOnlyAcceptsSameTrackFullMp3WithoutNetwork', 0, () => {
+      const dlna = avSession.ProtocolType.TYPE_DLNA;
+      expect(preferDlnaMp3(dlna, 42, '', Date.now())).assertTrue();
+      expect(preferDlnaMp3(dlna | avSession.ProtocolType.TYPE_CAST_PLUS_STREAM, 42, '', Date.now())).assertFalse();
+      const url = 'https://m7.music.126.net/song.mp3';
+      const full = `{"code":200,"data":[{"id":42,"url":"${url}","type":"mp3","freeTrialInfo":null}]}`;
+      const trial = full.replace('null', '{"start":0,"end":30}');
+      expect(NeteaseApi.parseLegacyUrl(full, 42, true)).assertEqual(url);
+      expect(NeteaseApi.parseLegacyUrl(full, 43, true)).assertEqual('');
+      expect(NeteaseApi.parseLegacyUrl(trial, 42, true)).assertEqual('');
+      expect(NeteaseApi.parseLegacyUrl(full.replace('"mp3"', '"aac"'), 42, true)).assertEqual('');
+      expect(NeteaseApi.parseLegacyUrl('{"code":200,"data":[{"id":42,"url":null}]}', 42, true)).assertEqual('');
+      expect(NeteaseApi.parseLegacyUrl(trial, 42, false)).assertEqual(url);
+    });
+
     it('castOwnsAnIndependentReadOnlyDescriptor', 0, async () => {
       const root = fileIo.mkdtempSync(`${(await testContext()).cacheDir}/cast-test-XXXXXX`);
       try {

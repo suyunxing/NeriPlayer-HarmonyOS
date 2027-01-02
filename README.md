@@ -172,7 +172,7 @@ NeriPlayer for HarmonyOS
 | 功能名 | 效果 | 实现理论基础 | 完成状态 |
 | :--- | :--- | :--- | :---: |
 | 低音节拍同步震动 | 重低音鼓点触发马达随音乐律动震颤 | `@ohos.multimedia.audioHaptic` 音频-触觉协同服务；在线流是否生效需真机 spike，降级方案为能量检测 + 自定义震动波形 | 📋 已规划 |
-| 音频投屏与多设备流转 | 正在播放页点投播图标或从系统播控中心选设备；在「更多」切回本机，意外断开默认暂停 | 系统 `AVCastPicker` + `AVCastController`（Cast+ / DLNA），[音源与兼容边界见 §9](docs/HARMONYOS_NATIVE_FEATURES.md) | 已接入，真实接收端待验 |
+| 音频投屏与多设备流转 | 正在播放页点投播图标或从系统播控中心选设备；仅支持 DLNA 的设备播放网易云在线歌曲时优先尝试 MP3；在「更多」切回本机，意外断开默认暂停 | 系统 `AVCastPicker` + `AVCastController`（Cast+ / DLNA），[音源与兼容边界见 §9](docs/HARMONYOS_NATIVE_FEATURES.md) | 已接入，真实接收端待验 |
 | 裸眼 3D 视差封面 | 封面/黑胶随设备倾斜微移，Apple Music 式景深视差 | `sensor.SensorId.ROTATION_VECTOR` 四元数驱动多层 `translate`/`rotate`（无需权限） | 📋 已规划 |
 
 ### P2 · 彩蛋与长尾

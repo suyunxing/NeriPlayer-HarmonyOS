@@ -128,7 +128,7 @@ export class SystemCastRoute {
       }
       return;
     }
-    const port = new SystemCastPort(controller);
+    const port = new SystemCastPort(controller, device.supportedProtocols);
     if (!this.state.settle(token)) {
       await port.release();
       return;

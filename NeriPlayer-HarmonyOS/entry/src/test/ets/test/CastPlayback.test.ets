@@ -35,6 +35,8 @@ class Lease implements CastLease {
 }
 
 class Port implements CastPort {
+  supportedProtocols: number = 0;
+  snapshot: CastState = {};
   events: CastEvents | null = null;
   item: CastItem | null = null;
   ready: Gate | null = null;
@@ -66,7 +68,7 @@ class Port implements CastPort {
       this.stateGate = null;
       await gate.wait;
     }
-    return {};
+    return this.snapshot;
   }
   async currentId(): Promise<string> {
     const gate = this.idGate;
@@ -170,6 +172,66 @@ class Rig {
 
 export default function castPlaybackTest(): void {
   describe('CastPlayback', () => {
+    it('delayedStartQueryKeepsOnlyFieldsNotSupersededByEvents', 0, async () => {
+      const r = new Rig();
+      const gate = new Gate();
+      r.port.stateGate = gate;
+      r.port.snapshot = { playing: true, position: 8300 };
+      await r.cast.select(r.track(), true);
+      r.port.events?.state({ position: 9900 });
+      await drain();
+      gate.open();
+      await drain();
+      expect(r.confirmed).assertEqual(9900);
+      expect(r.playing).assertTrue();
+      r.cast.disconnected();
+    });
+    it('sourceReceivesOnlyTheActivePortProtocols', 0, async () => {
+      const r = new Rig();
+      const seen: number[] = [];
+      const track = r.track();
+      track.open = async (_progress: (percent: number) => void, protocols: number): Promise<CastLease> => {
+        seen.push(protocols);
+        return new Lease();
+      };
+      r.port.supportedProtocols = 4;
+      await r.cast.select(track, false);
+      const replacement = new Port();
+      replacement.supportedProtocols = 2;
+      r.cast.attach('second', replacement, Promise.resolve());
+      await r.cast.select(track, false);
+      expect(seen.join(',')).assertEqual('4,2');
+      r.cast.disconnected();
+    });
+    it('positionBurstDoesNotLoseRemoteStartConfirmation', 0, async () => {
+      const r = new Rig();
+      await r.cast.select(r.track(), true);
+      const gate = new Gate();
+      r.port.idGate = gate;
+      r.port.events?.state({ playing: true, position: 8300 });
+      r.port.events?.state({ position: 9100 });
+      await drain();
+      gate.open();
+      await drain();
+      expect(r.confirmed).assertEqual(9100);
+      expect(r.playing).assertTrue();
+      expect(r.phase).assertEqual('remote');
+      r.cast.disconnected();
+    });
+    it('lateStartCannotOverrideNewerPauseOrProgress', 0, async () => {
+      const r = new Rig();
+      await r.start();
+      const gate = new Gate();
+      r.port.idGate = gate;
+      r.port.events?.state({ playing: true, position: 9200 });
+      r.port.events?.state({ playing: false, position: 9600 });
+      await drain();
+      gate.open();
+      await drain();
+      expect(r.playing).assertFalse();
+      expect(r.confirmed).assertEqual(9600);
+      r.cast.disconnected();
+    });
     it('speedOnlyReportRebasesWithoutChangingConfirmedPosition', 0, async () => {
       const clock = new ManualClock();
       const r = new Rig(Promise.resolve(), clock);

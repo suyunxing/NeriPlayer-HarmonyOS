@@ -9,9 +9,12 @@ import { SongItem } from '../../model/SongItem';
 import { HttpStreamDownloader, StreamDownloadHeaders } from '../../network/HttpStreamDownloader';
 import { streamHeadersFor } from '../../network/StreamHeaders';
 import { StreamResolver } from '../../network/StreamResolver';
+import { NeteaseApi } from '../../network/NeteaseApi';
 import { closeAudioFile, LocalAudioSource, openAudioFile, openLocalAudioSource } from '../LocalAudioSource';
 import { retrySongUrlResolution } from '../SongUrlResolutionRetry';
-import { CastBody, CastReason, CastRoute, castRoute, CastSourceError, CastStage } from './CastSourcePolicy';
+import {
+  CastBody, CastReason, CastRoute, castRoute, CastSourceError, CastStage, preferDlnaMp3, usableDlnaMp3
+} from './CastSourcePolicy';
 
 export interface CastResource {
   uri: string;
@@ -98,7 +101,8 @@ export class CastSource {
     }
   }
 
-  async resolve(song: SongItem, currentUrl: string, progress: (percent: number) => void): Promise<CastResource> {
+  async resolve(song: SongItem, currentUrl: string, progress: (percent: number) => void,
+    protocols: number = 0): Promise<CastResource> {
     this.cancel();
     const generation = this.generation;
     let stage = CastStage.LOCAL;
@@ -116,6 +120,16 @@ export class CastSource {
         throw new CastSourceError(CastStage.LOCAL, CastReason.UNAVAILABLE);
       }
       stage = CastStage.RESOLVE;
+      const id = Number(song.audioId);
+      if (song.platform === MusicPlatform.NETEASE && preferDlnaMp3(protocols, id, currentUrl, Date.now())) {
+        const mp3 = await NeteaseApi.getSongUrlLegacy(id, true);
+        this.check(generation);
+        if (usableDlnaMp3(mp3, Date.now())) {
+          Logger.info('Cast source dlna=netease-mp3');
+          return new AudioResource(mp3);
+        }
+        Logger.info('Cast source dlna=original-fallback');
+      }
       let url = currentUrl;
       let route = castRoute(url, Date.now(), true);
       if (route === CastRoute.REJECT) {

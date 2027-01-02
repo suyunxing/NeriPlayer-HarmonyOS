@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0
 
 import { avSession } from '@kit.AVSessionKit';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { Logger } from '../../app/Logger';
 import { toPlaybackSpeedStep } from '../PlaybackSpeedMap';
 import { CastEvents, CastItem, CastPort, CastState } from './CastTypes';
 import { SystemCastPolicy } from './SystemCastPolicy';
@@ -13,8 +15,16 @@ export class SystemCastPort implements CastPort {
   private itemChanged: boolean = false;
   private stateChanged: boolean = false;
 
-  constructor(controller: avSession.AVCastController) {
+  readonly supportedProtocols: number;
+
+  constructor(controller: avSession.AVCastController, supportedProtocols: number = 0) {
     this.controller = controller;
+    this.supportedProtocols = supportedProtocols;
+  }
+
+  private diagnostic(stage: string, code: number = 0): void {
+    const safeCode = Number.isSafeInteger(code) && code > 0 && code <= 2147483647 ? code : 0;
+    Logger.warn(`Cast controller stage=${stage} protocols=${this.supportedProtocols} code=${safeCode}`);
   }
 
   static queueItem(item: CastItem): avSession.AVQueueItem {
@@ -74,6 +84,7 @@ export class SystemCastPort implements CastPort {
       this.controller.on('playbackStateChange', 'all', (value: avSession.AVPlaybackState) => {
         this.stateChanged = true;
         if (value.state === avSession.PlaybackState.PLAYBACK_STATE_ERROR) {
+          this.diagnostic('playback');
           this.events?.error();
         } else {
           this.events?.state(SystemCastPort.playbackState(value));
@@ -87,7 +98,10 @@ export class SystemCastPort implements CastPort {
       this.controller.on('playPrevious', () => this.events?.next(-1));
       this.controller.on('playNext', () => this.events?.next(1));
       this.controller.on('endOfStream', () => this.events?.ended());
-      this.controller.on('error', () => this.events?.error());
+      this.controller.on('error', (error: BusinessError) => {
+        this.diagnostic('error', error?.code);
+        this.events?.error();
+      });
       this.controller.on('validCommandChange', (names: avSession.AVCastControlCommandType[]) => {
         this.commandsChanged = true;
         this.publishCommands(names);
@@ -138,7 +152,8 @@ export class SystemCastPort implements CastPort {
     this.stateChanged = true;
     try {
       await this.active().prepare(SystemCastPort.queueItem(item));
-    } catch {
+    } catch (error) {
+      this.diagnostic('prepare', (error as BusinessError)?.code);
       throw new Error('Cast prepare failed');
     }
   }
@@ -146,7 +161,8 @@ export class SystemCastPort implements CastPort {
   async start(item: CastItem): Promise<void> {
     try {
       await this.active().start(SystemCastPort.queueItem(item));
-    } catch {
+    } catch (error) {
+      this.diagnostic('start', (error as BusinessError)?.code);
       throw new Error('Cast start failed');
     }
   }

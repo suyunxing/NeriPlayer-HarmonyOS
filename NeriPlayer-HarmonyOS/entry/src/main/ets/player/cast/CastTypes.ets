@@ -10,6 +10,7 @@ export interface CastRouteEvents {
 }
 
 export interface CastPort {
+  readonly supportedProtocols?: number;
   listen(events: CastEvents): void;
   prepare(item: CastItem): Promise<void>;
   start(item: CastItem): Promise<void>;
